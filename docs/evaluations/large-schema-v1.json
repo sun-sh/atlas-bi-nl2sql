@@ -515,14 +515,14 @@
   "limitations": "Synthetic catalog and labelled questions; validates schema-selection behavior and relationship closure, not SQL accuracy. Closure uses a declared synthetic foreign-key graph. Same-budget Top-K is the fair comparison; closure is not claimed to improve recall.",
   "runtime": {
     "workers": 1,
-    "wall_elapsed_ms": 10535.9,
-    "source_sha256": "a281aa6240be294d5f9aee604853afcc203976df3a28dd5c2c4273997aa739c0",
-    "git_head": "6375c2b5ec3d7a11eb998b11488b71667990588e",
+    "wall_elapsed_ms": 3820.7,
+    "source_sha256": "d109e969b6f1427068c4cae11993b3f7e07b92520867d0ef344075b21862dee7",
+    "git_head": "a126a49123a33aa254fd1a905087a5230c7e0020",
     "app_dirty": false,
     "database": {
       "kind": "sqlite",
       "dialect": "sqlite",
-      "sha256": "d9fe740d12a8680bc2eb1ccfdfc77701d7a8f68c3fff94e54f15732d9ee7b203"
+      "sha256": "efffecc95a60e16fdf63a0e6310af8ad5757f099bc0c92e08288f636b005de03"
     },
     "retrieval_supplements": 0
   },
