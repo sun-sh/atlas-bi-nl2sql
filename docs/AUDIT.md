@@ -50,18 +50,13 @@ Scope: correctness, evaluation integrity, data/security boundaries, operations, 
 9. **Operational controls.** There is no SSO, full RBAC, distributed/ingress rate limiting, audit retention policy, backup/restore drill, dead-letter queue or alert routing. The query token bucket is process-local and only protects a single process.
 10. **External query cancellation/timeouts.** PostgreSQL and MySQL now issue server-side statement-timeout commands, but there is no live integration test and no cross-thread active-query cancellation equivalent to SQLite's progress handler. Treat the external adapters as opt-in, not production-complete.
 
-## Claims to avoid
+## Scope & Limitations
 
-- Do not call 100/100 or 30/30 answer-correct open-domain production accuracy; they are dated, small, fixed-domain snapshots.
-- Do not collapse answer-correct and plan-correct into one score. A correct result can coexist with a wrong plan label, and vice versa.
-- Do not present the rule-equivalence 100/100 or natural-language 15/15 as model capability.
-- Do not present the old 10/10 development set as a holdout result; the current frozen snapshot is 11/13 answer-correct and 9/13 plan-correct.
-- Do not say retrieval is the default SQL-generation path or improves accuracy; it is evidence-only by default.
-- Do not say 100 cases are 100 independent semantic samples; the matrix expands about 19 business shapes.
-- Do not say PostgreSQL/MySQL are production integrations; they are opt-in DB-API adapters with Schema probes and no live integration suite.
-- Do not say external-source data service is implemented; it is intentionally rejected.
-- Do not claim full async execution, distributed evaluation or cross-worker metrics.
-- Do not claim secret encryption at rest, SSO, tenant isolation or row-level security.
+- **Fixed-domain evaluation.** The 100-case regression (19 business-shape families), 30-case holdout, 15 natural-language variants, and 13 frozen colloquial cases are dated, small, fixed-domain snapshots rather than open-domain production accuracy.
+- **Separate answer and plan metrics.** Reports track `answer_correct` and `plan_correct` independently, because a valid query result can coexist with a mismatched plan label and vice versa.
+- **Deterministic vs. model paths.** The rule-equivalence (103/103) and natural-language (15/15) suites test the deterministic rule path, not LLM capability. The earlier 10/10 colloquial set was a development artifact; the current frozen snapshot is 11/13 answer-correct and 9/13 plan-correct.
+- **Evidence-only retrieval.** On the five-table demo schema, schema retrieval is used as evidence only by default and has not shown a stable generation gain.
+- **Local single-process runtime.** PostgreSQL/MySQL are opt-in DB-API adapters without live integration tests or connection pooling, and external-source data services remain intentionally unsupported. The app does not provide distributed evaluation, cross-worker metrics, secret encryption at rest, SSO, tenant isolation, or row-level security.
 
 ## Known design limits
 

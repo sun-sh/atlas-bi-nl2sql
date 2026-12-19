@@ -18,6 +18,12 @@ Atlas BI 是一个面向固定电商业务域的自托管 NL2SQL 分析应用。
 
 > 适合想研究“自然语言分析如何做到可执行、可验收、可审计”的开发者。默认使用固定电商数据和规则 SQL，无需模型即可运行；配置 OpenAI 兼容接口后可启用模型生成、修复和解释。
 
+## 核心工程亮点
+
+- **LangGraph 有界自修复工作流**：串联意图守卫、Schema 证据检索、结构化规划、SQL 生成与有限次自修复，控制执行预算并支持 SSE 流式输出。
+- **`semantic.yaml` 单一事实源 + `sqlglot` AST 只读安全门禁**：统一驱动表结构 DDL、Prompt、指标表达式、过滤条件映射与评测常量；SQL 经 AST 白名单、跨 Schema/敏感字段拦截与只读连接后才执行。
+- **基于 `result_digest` 的事实一致性校验与评测闭环**：模型解读需通过数字、排名和趋势核对，不通过则自动降级为确定性摘要；严格评测分离报告 `answer_correct` 与 `plan_correct`。
+
 ## 功能
 
 - **受控查询链路**：意图守卫 → Schema 证据 → 规划 → SQL 生成/修复 → AST 门禁 → 只读执行 → 结果验收与解读。
@@ -130,9 +136,7 @@ flowchart LR
 
 ## 评测
 
-固定数据集上的通过率不等于开放域生产准确率。当前 v3-103 规则集在历史 v3-100 基础上新增 3 条无筛选标量销售用例，仍按题型族报告，因此 raw case 不等于独立语义样本；严格模型评测同时报告 **answer-correct** 和 **plan-correct**，两者互不覆盖。
-
-历史模型报告绑定的是工作树 `source_sha256`，不是 commit，不能单凭它追溯代码版本。新报告同时记录 `git_head`、`app_dirty` 和数据库指纹；当前归档报告使用 committed-blob `source_sha256` 校验代码快照，`git_head` 只作为来源元数据，squash merge 后不要求该 commit 仍在当前分支历史中。字段与门禁见 [PROVENANCE.md](docs/PROVENANCE.md)。历史报告不追改、不伪签：
+固定数据集上的通过率不等于开放域生产准确率。当前 v3-103 规则集覆盖 19 个题型族，严格模型评测同时独立报告 **answer-correct** 和 **plan-correct**；报告来源与快照校验规则见 [PROVENANCE.md](docs/PROVENANCE.md)。
 
 | 套件 | 当前结果 | 说明 |
 | --- | ---: | --- |
@@ -215,7 +219,7 @@ tests/                   自动化测试与浏览器端到端测试
 - [架构](docs/ARCHITECTURE.md)：组件边界、Agent 状态机、数据库切换与失败模型。
 - [运行手册](docs/OPERATIONS.md)：启动、健康检查、管理令牌、部署与故障定位。
 - [评测说明](docs/EVALUATION.md)：数据集、判分契约、报告、任务队列与历史快照。
-- [项目审计](docs/AUDIT.md)：已修复风险、仍存在的生产化缺口与禁止夸大的说法。
+- [项目审计](docs/AUDIT.md)：已修复风险、生产化缺口与项目边界。
 - [安全策略](SECURITY.md)：SQL 门禁、密钥管理与漏洞报告流程。
 - [贡献指南](CONTRIBUTING.md)：开发流程、测试要求与提交检查。
 
