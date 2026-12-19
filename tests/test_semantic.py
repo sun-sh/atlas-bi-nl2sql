@@ -89,3 +89,20 @@ def test_overview_metrics_uses_semantic_expressions():
     assert semantic.metric_sql(
         "概览退款率", values={"refund_count": "2", "order_count": "10"}
     ) == "ROUND(2 * 100.0 / NULLIF(10, 0), 2)"
+
+
+def test_filters_are_driven_from_semantic_yaml():
+    from app.nl2sql import plan_contract
+
+    assert semantic.FILTERS
+    for field, spec in semantic.FILTERS.items():
+        assert spec["table"] in semantic.TABLE_BY_NAME, field
+        assert spec["enum"] in semantic.ENUMS, field
+        assert spec["dimension"] in semantic.DIMENSIONS, field
+        assert semantic.filter_allowed_values(field)
+    assert semantic.filter_column("category", item_metric=False) == "o.category"
+    assert semantic.filter_column("category", item_metric=True) == "oi.category"
+    assert plan_contract.FILTER_COLUMNS == semantic.FILTER_COLUMNS
+    assert plan_contract.FILTER_TABLES == semantic.FILTER_TABLES
+    assert plan_contract.FILTER_TO_DIMENSION == semantic.FILTER_TO_DIMENSION
+    assert plan_contract.CONTEXT_FILTER_KEYS == semantic.CONTEXT_FILTER_KEYS

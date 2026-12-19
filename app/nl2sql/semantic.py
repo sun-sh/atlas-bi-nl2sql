@@ -66,6 +66,11 @@ TIME_WINDOWS = dict(SEMANTIC.get("time_windows") or {})
 FOLLOW_UP_TERMS = tuple(str(item) for item in SEMANTIC.get("follow_up_terms") or ())
 INTENTS = dict(SEMANTIC.get("intents") or {})
 DIMENSIONS = dict(SEMANTIC.get("dimensions") or {})
+FILTERS = {str(k): dict(v) for k, v in (SEMANTIC.get("filters") or {}).items()}
+FILTER_TABLES = {k: str(v["table"]) for k, v in FILTERS.items()}
+FILTER_TO_DIMENSION = {k: str(v["dimension"]) for k, v in FILTERS.items()}
+CONTEXT_FILTER_KEYS = {k: str(v["context_key"]) for k, v in FILTERS.items()}
+FILTER_COLUMNS = {k: str(v["expr"]) for k, v in FILTERS.items()}
 METRICS = tuple(dict(item) for item in SEMANTIC.get("metrics") or ())
 DASHBOARD_METRICS = tuple(
     dict(item) for item in SEMANTIC.get("dashboard_metrics") or ()
@@ -144,6 +149,22 @@ REQUIRED_TABLES = {
 
 def enum_prompt(key: str) -> str:
     return str((ENUMS.get(key) or {}).get("prompt") or "")
+
+
+def filter_allowed_values(field: str) -> tuple[str, ...]:
+    spec = FILTERS.get(str(field).strip().lower())
+    if spec is None:
+        raise ValueError(f"unsupported filter field: {field}")
+    return _enum_values(str(spec["enum"]))
+
+
+def filter_column(field: str, *, item_metric: bool = False) -> str:
+    spec = FILTERS.get(str(field).strip().lower())
+    if spec is None:
+        raise ValueError(f"unsupported filter field: {field}")
+    if item_metric and "item_expr" in spec:
+        return str(spec["item_expr"])
+    return str(spec["expr"])
 
 
 def metric_definition(metric_name: str) -> dict[str, Any] | None:

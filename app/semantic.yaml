@@ -185,6 +185,39 @@ dimensions:
   member_level: {label: "会员等级", expr: "c.member_level", aliases: [会员等级, 各会员等级, 按会员等级, 分会员等级, 会员分层]}
   customer_city: {label: "客户城市", expr: "c.city", aliases: [客户城市, 各城市, 按城市, 城市对比, 分城市]}
 
+filters:
+  channel:
+    table: orders
+    enum: orders.channel
+    dimension: channel
+    context_key: channel_label
+    expr: "o.channel"
+  region:
+    table: orders
+    enum: orders.region
+    dimension: region
+    context_key: region_label
+    expr: "o.region"
+  category:
+    table: orders
+    enum: orders.category
+    dimension: category
+    context_key: category_label
+    expr: "o.category"
+    item_expr: "oi.category"
+  member_level:
+    table: customers
+    enum: customers.member_level
+    dimension: member_level
+    context_key: member_level_label
+    expr: "c.member_level"
+  refund_reason:
+    table: refunds
+    enum: refunds.reason
+    dimension: reason
+    context_key: refund_reason_label
+    expr: "r.reason"
+
 dashboard_metrics:
   - name: 客户数
     expr: "COUNT(DISTINCT {o}.customer_id)"

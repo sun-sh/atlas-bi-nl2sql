@@ -13,15 +13,15 @@ from app.nl2sql.plan_contract import (
     CONTEXT_FILTER_KEYS,
     FILTER_TABLES,
     FILTER_TO_DIMENSION,
-    FILTER_COLUMNS,
     dependency_tables,
     validate_executable_shape,
     context_scope,
 )
 from app.nl2sql.planner import time_filter_for_label
 from app.nl2sql.semantic import (
-    CATEGORIES, CHANNELS, DIMENSIONS, INTENT_TERMS, MEMBER_LEVELS, REFUND_REASONS, REGIONS,
-    REQUIRED_TABLES, TIME_WINDOWS, metric_dimensions, metric_tables, METRICS,
+    CATEGORIES, CHANNELS, DIMENSIONS, FILTERS, INTENT_TERMS, MEMBER_LEVELS, REFUND_REASONS, REGIONS,
+    REQUIRED_TABLES, TIME_WINDOWS, filter_allowed_values, filter_column, metric_dimensions,
+    metric_tables, METRICS,
 )
 
 class PlanFilter(BaseModel):
@@ -71,9 +71,10 @@ def _extract_json(text: str) -> dict[str, Any]:
 def _filter_sql(item: PlanFilter, *, item_metric: bool) -> str:
     field = item.field.strip().lower()
     values = [str(value) for value in item.values]
-    mapping = {"channel": (set(CHANNELS), "o.channel"), "region": (set(REGIONS), "o.region"), "category": (set(CATEGORIES), "oi.category" if item_metric else "o.category"), "member_level": (set(MEMBER_LEVELS), "c.member_level"), "refund_reason": (set(REFUND_REASONS), "r.reason")}
-    if field not in mapping: raise ValueError(f"unsupported filter field: {field}")
-    allowed, column = mapping[field]
+    if field not in FILTERS:
+        raise ValueError(f"unsupported filter field: {field}")
+    allowed = set(filter_allowed_values(field))
+    column = filter_column(field, item_metric=item_metric)
     invalid = [value for value in values if value not in allowed]
     if invalid: raise ValueError(f"invalid values for {field}: {invalid}")
     if item.operator == "in": return f"{column} IN ({', '.join(repr(value) for value in values)})"
@@ -194,9 +195,10 @@ def validate_structured_plan(draft: StructuredPlanDraft, *, question: str, conte
     if not time_range:
         time_range = str(context.get("time_range") or "全部数据") if follow_up else "全部数据"
     def context_predicate(field: str) -> str:
-        prefixes = [FILTER_COLUMNS[field]]
-        if field == "category":
-            prefixes.append("oi.category")
+        prefixes = list(dict.fromkeys([
+            filter_column(field, item_metric=False),
+            filter_column(field, item_metric=True),
+        ]))
         for item in filters:
             if any(item.startswith(prefix + " =") or item.startswith(prefix + " IN") for prefix in prefixes):
                 return item

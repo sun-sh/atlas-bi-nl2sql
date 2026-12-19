@@ -2,7 +2,16 @@ from __future__ import annotations
 
 from typing import Literal
 
-from app.nl2sql.semantic import FOLLOW_UP_TERMS, INTENT_TERMS, metric_dimensions, metric_from_text
+from app.nl2sql.semantic import (
+    CONTEXT_FILTER_KEYS,
+    FILTER_COLUMNS,
+    FILTER_TABLES,
+    FILTER_TO_DIMENSION,
+    FOLLOW_UP_TERMS,
+    INTENT_TERMS,
+    metric_dimensions,
+    metric_from_text,
+)
 
 
 SALES_METRICS = frozenset({"销售额", "客单价", "订单数"})
@@ -20,14 +29,6 @@ INTENT_METRICS: dict[str, frozenset[str]] = {
     "refund_analysis": REFUND_METRICS,
 }
 
-FILTER_TABLES = {
-    "channel": "orders",
-    "region": "orders",
-    "category": "orders",
-    "member_level": "customers",
-    "refund_reason": "refunds",
-}
-
 DIMENSION_TABLES = {
     "channel": "orders",
     "region": "orders",
@@ -36,30 +37,6 @@ DIMENSION_TABLES = {
     "reason": "refunds",
     "member_level": "customers",
     "customer_city": "customers",
-}
-
-FILTER_TO_DIMENSION = {
-    "channel": "channel",
-    "region": "region",
-    "category": "category",
-    "member_level": "member_level",
-    "refund_reason": "reason",
-}
-
-CONTEXT_FILTER_KEYS = {
-    "channel": "channel_label",
-    "region": "region_label",
-    "category": "category_label",
-    "member_level": "member_level_label",
-    "refund_reason": "refund_reason_label",
-}
-
-FILTER_COLUMNS = {
-    "channel": "o.channel",
-    "region": "o.region",
-    "category": "o.category",
-    "member_level": "c.member_level",
-    "refund_reason": "r.reason",
 }
 
 
