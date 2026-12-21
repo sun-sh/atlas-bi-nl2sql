@@ -248,3 +248,19 @@ def test_query_stream_events_converts_execution_cancel_to_event(monkeypatch):
     monkeypatch.setattr('app.nl2sql.workflow._GRAPH', None)
     events = list(query_stream_events('上个月各渠道ROI', trace_id='cancel-workflow'))
     assert events == [{'type': 'cancelled', 'trace_id': 'cancel-workflow'}]
+
+
+def test_roi_followup_with_unsupported_region_returns_clean_unsupported_stream(monkeypatch, tmp_path):
+    monkeypatch.setenv('ATLAS_SESSION_DB_PATH', str(tmp_path / 'sessions.db'))
+    created = client.post('/api/sessions', json={}).json()
+    first = _query_stream(client, '各渠道的ROI怎么样？', created['id'])
+    assert any(name == 'done' for name, _ in first)
+    second = _query_stream(client, '那华东地区呢？', created['id'])
+    names = [name for name, _ in second]
+    assert 'result' in names
+    assert names[-1] == 'done'
+    result = next(data['result'] for name, data in second if name == 'result')
+    assert result['outcome'] == 'unsupported'
+    assert result['sql'] == ''
+    assert result['rows'] == []
+    assert '营销投放表' in result['answer']

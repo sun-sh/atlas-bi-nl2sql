@@ -213,14 +213,40 @@ def plan_node(state: GraphState) -> GraphState:
     return {"plan": plan, "decision": effective_decision, "warnings": warnings}
 
 
+def _unsupported_filter_state(plan: QueryPlan, message: str, warnings: list[str]) -> GraphState:
+    decision = {
+        "outcome": OUTCOME_UNSUPPORTED,
+        "reason_code": "unsupported_filter",
+        "message": message,
+        "suggestions": [
+            "可以按渠道或时间范围查看投放效果，例如：上个月各渠道 ROI",
+            "如果要按地区查看销售表现，可以问：华东地区销售额是多少？",
+        ],
+    }
+    plan.outcome = OUTCOME_UNSUPPORTED
+    plan.reason_code = "unsupported_filter"
+    plan.decision = decision
+    return {
+        "sql": "",
+        "mode": "unsupported",
+        "plan": plan,
+        "decision": decision,
+        "warnings": warnings,
+        "generation_retries": 0,
+    }
+
+
 def generate_node(state: GraphState) -> GraphState:
     if state.get("decision", {}).get("outcome") not in (None, OUTCOME_ANSWERED):
         return {"sql": "", "mode": "unsupported", "warnings": [], "generation_retries": 0}
     _emit_stage("generate")
     plan = state["plan"]
     if state.get("force_rule", False):
-        sql = generate_rule_sql(state["question"], plan)
         warnings = list(state.get("warnings", []))
+        try:
+            sql = generate_rule_sql(state["question"], plan)
+        except ValueError as exc:
+            return _unsupported_filter_state(plan, str(exc), warnings)
         warnings.append("评测使用强制规则路径，未调用模型。")
         return {"sql": sql, "mode": "rule", "warnings": warnings, "generation_retries": 0}
     target = state.get("query_target")
@@ -246,7 +272,10 @@ def generate_node(state: GraphState) -> GraphState:
                     "warnings": warnings + ["修复来源：llm-repair"],
                 }
         if state.get("allow_rule_fallback", True):
-            sql = generate_rule_sql(state["question"], plan)
+            try:
+                sql = generate_rule_sql(state["question"], plan)
+            except ValueError as exc:
+                return _unsupported_filter_state(plan, str(exc), warnings)
             mode = "rule"
             # A deliberately disabled model is an offline mode, not a runtime
             # failure. Do not present a normal rule-path demo as an error.

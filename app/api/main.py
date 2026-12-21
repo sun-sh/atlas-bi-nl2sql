@@ -591,9 +591,9 @@ def query_stream(payload: QueryRequest, request: Request) -> StreamingResponse:
                 query_target,
                 request_id=request_id,
             )
-        except Exception:
+        except Exception as exc:
             error = True
-            raise
+            yield _sse("error", {"message": f"查询失败：{exc}", "trace_id": trace_id})
         finally:
             release_cancel(trace_id, cancel_event)
             observe("query_stream", (time.perf_counter() - started) * 1000, error=error)

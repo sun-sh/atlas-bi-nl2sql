@@ -2,7 +2,8 @@ import { state } from "./state.js";
 import { $, $$, toast, api, escapeHtml } from "./utils.js";
 import { parseSseFrame } from "./sse.js";
 import { EVAL_LABELS } from "./labels.js";
-import { renderGuardResult, renderResult, renderPendingTurn, updateStreamStage, setTurnNarrative, setNarrativeTag, followNarrative, renderQueryError, scrollThreadToLatest } from "./result-view.js";
+import { closeWorkspacePanels } from "./shell.js";
+import { renderGuardResult, renderResult, renderEvidence, renderPendingTurn, updateStreamStage, setTurnNarrative, setNarrativeTag, followNarrative, renderQueryError, scrollThreadToLatest } from "./result-view.js";
 
 function sessionTurnCount(session) {
   return Number(session?.turn_count || 0);
@@ -178,7 +179,7 @@ async function openSession(sessionId, options = {}) {
     if (requestId !== state.sessionOpenRequest) return;
     toast(error.message);
     if (state.session?.id === sessionId) state.session = null;
-    await loadSessions();
+    if (!options.fromList) await loadSessions();
   }
 }
 async function loadSessions() {
@@ -190,7 +191,7 @@ async function loadSessions() {
     state.sessions = data.sessions || [];
     const activeId = state.session?.id || state.sessions[0]?.id;
     if (activeId) {
-      await openSession(activeId);
+      await openSession(activeId, { fromList: true });
     } else {
       state.session = null;
       renderSessionList();

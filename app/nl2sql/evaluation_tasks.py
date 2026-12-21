@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import threading
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -202,10 +203,24 @@ class FeedbackNotFound(ValueError):
     pass
 
 
+_INIT_LOCK = threading.Lock()
+
+
+def _ensure_column(conn: sqlite3.Connection, table: str, column: str, ddl: str) -> None:
+    if _has_column(conn, table, column):
+        return
+    try:
+        conn.execute(ddl)
+    except sqlite3.OperationalError as exc:
+        if "duplicate column name" not in str(exc).lower():
+            raise
+
+
 def init_task_store() -> None:
-    with _connection() as conn:
-        conn.executescript(
-            """
+    with _INIT_LOCK:
+        with _connection() as conn:
+            conn.executescript(
+                """
             CREATE TABLE IF NOT EXISTS evaluation_tasks (
                 id TEXT PRIMARY KEY,
                 label TEXT NOT NULL,
@@ -290,20 +305,20 @@ def init_task_store() -> None:
             CREATE INDEX IF NOT EXISTS idx_regression_candidates_status
                 ON regression_candidates(status, created_at DESC);
             """
-        )
-        conn.execute("ALTER TABLE evaluation_tasks ADD COLUMN dataset_id TEXT NOT NULL DEFAULT 'dataset_v3_100'") if not _has_column(conn, 'evaluation_tasks', 'dataset_id') else None
-        conn.execute("ALTER TABLE evaluation_tasks ADD COLUMN experiment_id TEXT") if not _has_column(conn, 'evaluation_tasks', 'experiment_id') else None
-        conn.execute("ALTER TABLE evaluation_tasks ADD COLUMN priority INTEGER NOT NULL DEFAULT 5") if not _has_column(conn, 'evaluation_tasks', 'priority') else None
-        conn.execute("ALTER TABLE evaluation_tasks ADD COLUMN cancel_requested INTEGER NOT NULL DEFAULT 0") if not _has_column(conn, 'evaluation_tasks', 'cancel_requested') else None
-        conn.execute("ALTER TABLE evaluation_tasks ADD COLUMN retry_of TEXT") if not _has_column(conn, 'evaluation_tasks', 'retry_of') else None
-        conn.execute("ALTER TABLE evaluation_tasks ADD COLUMN task_kind TEXT NOT NULL DEFAULT 'evaluation'") if not _has_column(conn, 'evaluation_tasks', 'task_kind') else None
-        conn.execute("ALTER TABLE evaluation_datasets ADD COLUMN case_snapshot_json TEXT NOT NULL DEFAULT '[]'") if not _has_column(conn, 'evaluation_datasets', 'case_snapshot_json') else None
-        conn.execute("ALTER TABLE evaluation_tasks ADD COLUMN answer_correct INTEGER NOT NULL DEFAULT 0") if not _has_column(conn, 'evaluation_tasks', 'answer_correct') else None
-        conn.execute("ALTER TABLE evaluation_tasks ADD COLUMN answer_correct_rate REAL NOT NULL DEFAULT 0") if not _has_column(conn, 'evaluation_tasks', 'answer_correct_rate') else None
-        conn.execute("ALTER TABLE evaluation_tasks ADD COLUMN plan_correct INTEGER NOT NULL DEFAULT 0") if not _has_column(conn, 'evaluation_tasks', 'plan_correct') else None
-        conn.execute("ALTER TABLE evaluation_tasks ADD COLUMN plan_correct_rate REAL NOT NULL DEFAULT 0") if not _has_column(conn, 'evaluation_tasks', 'plan_correct_rate') else None
-        _seed_archived_reports(conn)
-        _seed_datasets(conn)
+            )
+            _ensure_column(conn, 'evaluation_tasks', 'dataset_id', "ALTER TABLE evaluation_tasks ADD COLUMN dataset_id TEXT NOT NULL DEFAULT 'dataset_v3_100'")
+            _ensure_column(conn, 'evaluation_tasks', 'experiment_id', "ALTER TABLE evaluation_tasks ADD COLUMN experiment_id TEXT")
+            _ensure_column(conn, 'evaluation_tasks', 'priority', "ALTER TABLE evaluation_tasks ADD COLUMN priority INTEGER NOT NULL DEFAULT 5")
+            _ensure_column(conn, 'evaluation_tasks', 'cancel_requested', "ALTER TABLE evaluation_tasks ADD COLUMN cancel_requested INTEGER NOT NULL DEFAULT 0")
+            _ensure_column(conn, 'evaluation_tasks', 'retry_of', "ALTER TABLE evaluation_tasks ADD COLUMN retry_of TEXT")
+            _ensure_column(conn, 'evaluation_tasks', 'task_kind', "ALTER TABLE evaluation_tasks ADD COLUMN task_kind TEXT NOT NULL DEFAULT 'evaluation'")
+            _ensure_column(conn, 'evaluation_datasets', 'case_snapshot_json', "ALTER TABLE evaluation_datasets ADD COLUMN case_snapshot_json TEXT NOT NULL DEFAULT '[]'")
+            _ensure_column(conn, 'evaluation_tasks', 'answer_correct', "ALTER TABLE evaluation_tasks ADD COLUMN answer_correct INTEGER NOT NULL DEFAULT 0")
+            _ensure_column(conn, 'evaluation_tasks', 'answer_correct_rate', "ALTER TABLE evaluation_tasks ADD COLUMN answer_correct_rate REAL NOT NULL DEFAULT 0")
+            _ensure_column(conn, 'evaluation_tasks', 'plan_correct', "ALTER TABLE evaluation_tasks ADD COLUMN plan_correct INTEGER NOT NULL DEFAULT 0")
+            _ensure_column(conn, 'evaluation_tasks', 'plan_correct_rate', "ALTER TABLE evaluation_tasks ADD COLUMN plan_correct_rate REAL NOT NULL DEFAULT 0")
+            _seed_archived_reports(conn)
+            _seed_datasets(conn)
 
 
 def _has_column(conn: sqlite3.Connection, table: str, column: str) -> bool:

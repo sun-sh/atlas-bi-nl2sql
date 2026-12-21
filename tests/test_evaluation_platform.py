@@ -197,3 +197,29 @@ def test_compare_marks_cross_dataset_differences_as_not_directly_comparable(monk
     assert comparison['comparable'] is False
     assert comparison['comparability']['same_dataset'] is False
     assert '不能作为单一变量因果结论' in comparison['comparison_note']
+
+
+def test_concurrent_init_task_store_has_no_sqlite_race(monkeypatch, tmp_path):
+    import threading
+
+    monkeypatch.setenv('ATLAS_EVALUATION_DB_PATH', str(tmp_path / 'concurrent_eval.db'))
+    errors: list[Exception] = []
+    barrier = threading.Barrier(6)
+
+    def worker(idx: int) -> None:
+        try:
+            barrier.wait(timeout=5)
+            evaluation_tasks.init_task_store()
+            if idx % 2 == 0:
+                evaluation_tasks.list_datasets()
+            else:
+                evaluation_tasks.list_regression_candidates()
+        except Exception as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=15)
+    assert errors == []

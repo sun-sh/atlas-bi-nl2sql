@@ -1,6 +1,7 @@
 import { state } from "./state.js";
 import { $, $$, fmtNum, toast, api, escapeHtml } from "./utils.js";
 import { formatEvaluatedAt } from "./labels.js";
+import { metricCard } from "./overview-render.js";
 
 async function loadDataAssets() {
   const container = $('#asset-table-list');

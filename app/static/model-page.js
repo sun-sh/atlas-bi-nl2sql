@@ -77,8 +77,11 @@ function applyModelForm(data) {
   const baseUrl = $('#model-base-url');
   const modelName = $('#model-name');
   const enabled = $('#model-enabled');
-  if (provider) provider.value = data.provider || 'custom';
-  if (baseUrl) baseUrl.value = data.base_url || 'https://api.openai.com/v1';
+  if (provider) {
+    const hasOption = [...provider.options].some((o) => o.value === data.provider);
+    provider.value = hasOption ? data.provider : 'custom';
+  }
+  if (baseUrl) baseUrl.value = data.base_url || '';
   if (modelName) modelName.value = data.model || '';
   if (enabled) enabled.checked = !!data.enabled;
   updateModelKeyState(!!data.api_key_configured);

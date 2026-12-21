@@ -157,3 +157,42 @@ def test_mobile_navigation_keeps_workspace_query(live_server, browser):
     assert page.locator("#question").is_visible()
     page.close()
     context.close()
+
+
+def test_all_pages_render_without_js_errors_or_500s_and_bars_are_visible(live_server, browser):
+    context = browser.new_context()
+    page = context.new_page()
+    page_errors: list[str] = []
+    server_errors: list[str] = []
+    page.on("pageerror", lambda exc: page_errors.append(str(exc)))
+    page.on(
+        "response",
+        lambda resp: server_errors.append(f"{resp.status} {resp.url}") if resp.status >= 500 else None,
+    )
+
+    for path in ("/workspace", "/overview", "/data-assets", "/evaluation", "/models", "/evidence"):
+        page.goto(live_server + path, wait_until="load")
+        page.wait_for_timeout(400)
+
+    page.goto(live_server + "/workspace", wait_until="load")
+    page.evaluate("window.localStorage.clear()")
+    page.reload(wait_until="load")
+    page.click("#new-session-btn")
+    page.wait_for_timeout(300)
+    page.fill("#question", "各渠道的ROI怎么样？")
+    page.click("#submit-btn")
+    page.wait_for_selector(".chart-fill", timeout=30_000)
+    boxes = page.locator(".chart-fill").evaluate_all(
+        "els => els.map(el => { const r = el.getBoundingClientRect(); return { w: r.width, h: r.height }; })"
+    )
+    assert boxes and all(b["w"] > 0 and b["h"] > 0 for b in boxes)
+
+    page.fill("#question", "那华东地区呢？")
+    page.click("#submit-btn")
+    page.wait_for_selector(".result-answer.result-guard", timeout=30_000)
+    assert "营销投放表" in page.locator(".result-answer.result-guard").last.inner_text()
+
+    assert page_errors == []
+    assert server_errors == []
+    page.close()
+    context.close()
