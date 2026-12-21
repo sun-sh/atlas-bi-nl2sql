@@ -5,7 +5,7 @@ import { loadModelConfig, renderModelHeading, renderModelRuntime, MODEL_BASE_URL
 import { loadDataAssets, platformTab, runPlatformQuality, runScheduler, submitSource, submitQualityRule, submitMetric, renderDataPlatform } from "./data-platform-page.js";
 import { loadEvaluationTasks, evaluationTab, runEvaluation, compareEvaluationTasks, submitDataset, submitExperiment, submitFeedback, ingestRegressionCandidates } from "./evaluation-page.js";
 import { createSession, loadSessions, cancelActiveQuery, submitQuery } from "./sessions.js";
-import { scrollThreadToLatest, updateLatestReplyButton } from "./result-view.js";
+import { renderEvidence, scrollThreadToLatest, updateLatestReplyButton } from "./result-view.js";
 import { switchView, bindNavigation, setPageHeading, toggleWorkspacePanel, closeWorkspacePanels } from "./shell.js";
 
 function formatDatasetRange(dataset) {
@@ -117,6 +117,10 @@ window.addEventListener('atlas:view-change', (event) => {
   if (view === 'models') loadModelConfig();
   if (view === 'data-assets') loadDataAssets();
   if (view === 'evaluation') loadEvaluationTasks();
+  if (view === 'evidence') {
+    if (state.lastResult) renderEvidence(state.lastResult);
+    else loadSessions();
+  }
 });
 window.addEventListener('atlas:load-sessions', () => loadSessions());
 window.addEventListener('atlas:refresh-overview', () => loadOverview());
@@ -176,6 +180,7 @@ window.addEventListener('atlas:refresh-overview', () => loadOverview());
     if (active === 'models') loadModelConfig();
     if (active === 'data-assets') loadDataAssets();
     if (active === 'evaluation') loadEvaluationTasks();
+    if (active === 'evidence') loadSessions();
     loadHealth();
     toast('已刷新当前页面');
   });

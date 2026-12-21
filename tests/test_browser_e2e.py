@@ -187,6 +187,12 @@ def test_all_pages_render_without_js_errors_or_500s_and_bars_are_visible(live_se
     )
     assert boxes and all(b["w"] > 0 and b["h"] > 0 for b in boxes)
 
+    page.goto(live_server + "/evidence", wait_until="load")
+    page.wait_for_selector(".evidence-panel", timeout=30_000)
+    assert "SELECT" in page.locator("#evidence-content").inner_text()
+
+    page.goto(live_server + "/workspace", wait_until="load")
+    page.wait_for_selector(".turn-card", timeout=30_000)
     page.fill("#question", "那华东地区呢？")
     page.click("#submit-btn")
     page.wait_for_selector(".result-answer.result-guard", timeout=30_000)
