@@ -139,7 +139,7 @@ flowchart LR
 
 | 套件 | 当前结果 | 说明 |
 | --- | ---: | --- |
-| pytest | **321 passed** (+1 PG16) | `test` 任务 321 passed（316 非浏览器 + 5 Playwright E2E，覆盖全部 6 个页面、SSE 粘帧与可写 CTE 拦截；PG16 集成用例在独立 `postgres-integration` 任务中运行） |
+| pytest | **325 passed** (+PG16 & MySQL8) | `test` 任务 325 passed（320 非浏览器 + 5 Playwright E2E，含 SSE 粘帧、独立 `DBAPIAdapter` 边界与故障注入）；非超管 PostgreSQL 16 与非 root MySQL 8.0 在独立 CI 任务验证只读与真实超时 |
 | 严格模型回归（历史 v3-100） | 答案 **100/100**；计划 **94/100** | 19 个题型族；自愈 2/2；v3-103 当前仅重跑规则链路 |
 | 独立 holdout | 答案 **30/30**；计划 **28/30** | 不参与调参的 30 条固定用例；自愈 3/3 |
 | 冻结口语 | 答案 **11/13**；计划 **9/13** | 10 条可回答、3 条应澄清；小样本快照 |
@@ -208,7 +208,7 @@ tests/                   自动化测试与浏览器端到端测试
 - 可答性判定先用规则快筛；模型启用时由受 `semantic.yaml` 枚举约束的结构化 Planner 做语义规划，非法输出才回退规则。它仍不能替代完整权限系统、审计策略和人工复核。
 - 数据中台是单工作区、本地管理员模型；没有 SSO、多租户隔离、用户级授权或行级安全。
 - 数据中台的指标目录当前用于治理、负责人和版本元数据展示；新增目录指标不会自动进入 `semantic.yaml`、Planner 或 SQL 生成器。运行时可执行指标仍需在语义层和对应评测契约中显式发布。
-- PostgreSQL/MySQL 是可选 DB-API 查询适配器，执行前会强制设置会话级只读（`READ ONLY`）与语句超时，且 CI `postgres-integration` 任务已使用真实 PostgreSQL 16（读写账号）验证 AST + 会话双层防线；但仍缺少连接池、租户过滤与 MySQL 真实库集成测试。
+- PostgreSQL/MySQL 是可选 DB-API 查询适配器，适配器自身独立校验单条只读 `SELECT` 并强制会话级 `READ ONLY` 与语句超时；CI 已使用真实 **PostgreSQL 16（`NOSUPERUSER` 读写角色 + `pg_sleep` 超时）** 和 **MySQL 8.0（非 root 读写账号 + `SLEEP` 超时）** 验证。目前仍缺少连接池、租户行级权限与跨线程主动取消。
 - 外部数据服务当前仅支持 SQLite 快照；DSN 以明文保存在本地元数据中，公开接口会脱敏但不提供加密。
 - `/api/metrics` 是进程内指标，不含网关、连接池或模型供应商侧的全局观测。
 - 评测中台使用 SQLite 任务队列和单执行槽，不是分布式评测平台。
