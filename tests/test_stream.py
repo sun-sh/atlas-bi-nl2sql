@@ -264,3 +264,50 @@ def test_roi_followup_with_unsupported_region_returns_clean_unsupported_stream(m
     assert result['sql'] == ''
     assert result['rows'] == []
     assert '营销投放表' in result['answer']
+
+
+def test_sse_buffer_handles_coalesced_guard_result_narrative_and_done_frames():
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    node = shutil.which("node")
+    if not node:
+        import pytest
+
+        pytest.skip("node is required to test app/static/sse.js")
+
+    sse_module = Path(__file__).resolve().parents[1] / "app" / "static" / "sse.js"
+    script = f"""
+import {{ consumeSseBuffer }} from {json.dumps(sse_module.as_uri())};
+
+const coalesced = [
+  'event: result\\ndata: {{"result":{{"outcome":"unsupported","answer":"营销投放表不支持按地区筛选"}},"session_id":"s1"}}',
+  'event: narrative\\ndata: {{"text":"营销投放表不支持按地区筛选","mode":"guard"}}',
+  'event: done\\ndata: {{"session_id":"s1","trace_id":"t1"}}',
+].join('\\n\\n') + '\\n\\n';
+
+const seenLf = [];
+const restLf = consumeSseBuffer(coalesced, (frame) => seenLf.push(frame));
+
+const coalescedCrlf = coalesced.replace(/\\n/g, '\\r\\n').slice(0, -4);
+const seenCrlf = [];
+const restCrlf = consumeSseBuffer(coalescedCrlf, (frame) => seenCrlf.push(frame), {{ flush: true }});
+
+console.log(JSON.stringify({{ seenLf, restLf, seenCrlf, restCrlf }}));
+"""
+    proc = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    payload = json.loads(proc.stdout)
+    assert payload["restLf"] == ""
+    assert payload["restCrlf"] == ""
+    for frames in (payload["seenLf"], payload["seenCrlf"]):
+        assert [frame["event"] for frame in frames] == ["result", "narrative", "done"]
+        assert frames[0]["data"]["result"]["outcome"] == "unsupported"
+        assert "营销投放表" in frames[1]["data"]["text"]
+        assert frames[2]["data"]["trace_id"] == "t1"

@@ -43,7 +43,13 @@ python -m app.nl2sql.seed
 python -m uvicorn app.api.main:app --reload --port 8000
 ```
 
-也可以运行 `run.ps1`（Windows）或 `./run.sh`（macOS / Linux）。打开 <http://127.0.0.1:8000/workspace> 开始提问。
+也可以运行 `run.ps1`（Windows）、`./run.sh`（macOS / Linux），或使用 Docker 一键启动：
+
+```bash
+docker compose up --build
+```
+
+打开 <http://127.0.0.1:8000/workspace> 开始提问。
 
 默认安装不包含 BGE、Qdrant 或 Elasticsearch，`USE_BGE=false`，检索走本地 IDF。需要使用完整检索后端时：
 
@@ -133,7 +139,7 @@ flowchart LR
 
 | 套件 | 当前结果 | 说明 |
 | --- | ---: | --- |
-| pytest | **318 passed** | 313 条非浏览器 pytest + 5 条 Playwright 浏览器用例（覆盖全部 6 个页面）；与当前 GitHub Actions CI 一致 |
+| pytest | **319 passed** | 314 条非浏览器 pytest + 5 条 Playwright 浏览器用例（覆盖全部 6 个页面与 SSE 粘帧回归）；与当前 GitHub Actions CI 一致 |
 | 严格模型回归（历史 v3-100） | 答案 **100/100**；计划 **94/100** | 19 个题型族；自愈 2/2；v3-103 当前仅重跑规则链路 |
 | 独立 holdout | 答案 **30/30**；计划 **28/30** | 不参与调参的 30 条固定用例；自愈 3/3 |
 | 冻结口语 | 答案 **11/13**；计划 **9/13** | 10 条可回答、3 条应澄清；小样本快照 |
@@ -170,7 +176,10 @@ node --check app/static/evaluation-page.js
 
 ```text
 app/
-  api/                  FastAPI 路由与运营门禁
+  api/
+    main.py              FastAPI 应用装配、安全头、限流、会话与查询/SSE 入口
+    schemas.py           请求/响应 Pydantic 模型
+    routers/             按域拆分的 APIRouter（data_platform / evaluation / models）
   evaluation/           评测 CLI 与压测
   nl2sql/
     semantic.py          读取 semantic.yaml，渲染 Schema、SQL 与指标

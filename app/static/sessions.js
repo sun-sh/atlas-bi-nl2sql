@@ -1,6 +1,6 @@
 import { state } from "./state.js";
 import { $, $$, toast, api, escapeHtml } from "./utils.js";
-import { parseSseFrame } from "./sse.js";
+import { consumeSseBuffer } from "./sse.js";
 import { EVAL_LABELS } from "./labels.js";
 import { closeWorkspacePanels } from "./shell.js";
 import { renderGuardResult, renderResult, renderEvidence, renderPendingTurn, updateStreamStage, setTurnNarrative, setNarrativeTag, followNarrative, renderQueryError, scrollThreadToLatest } from "./result-view.js";
@@ -236,17 +236,17 @@ async function streamQuery(question, sessionId) {
   const card = state.activeQueryCard;
   const requestId = crypto.randomUUID().replace(/-/g, '').slice(0, 24);
   state.activeTraceId = null;
-    const controller = new AbortController();
-      state.activeAbortController = controller;
-        const response = await fetch('/api/query/stream', {
-            method: 'POST',
-                headers: {
-                      'Content-Type': 'application/json',
-                            Accept: 'text/event-stream',
-                                },
-                                    body: JSON.stringify({ question, session_id: sessionId, request_id: requestId }),
-                                        signal: controller.signal,
-                                          });
+  const controller = new AbortController();
+  state.activeAbortController = controller;
+  const response = await fetch('/api/query/stream', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+    },
+    body: JSON.stringify({ question, session_id: sessionId, request_id: requestId }),
+    signal: controller.signal,
+  });
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
     throw new Error(body.detail || `请求失败 (${response.status})`);
@@ -258,79 +258,73 @@ async function streamQuery(question, sessionId) {
   let result = null;
   let narrative = '';
   let completed = false;
+  const handleFrame = ({ event, data }) => {
+    if (event === 'start') {
+      if (data.trace_id) state.activeTraceId = data.trace_id;
+      updateStreamStage(card, data);
+    } else if (event === 'status') {
+      updateStreamStage(card, data);
+    } else if (event === 'result') {
+      result = data.result;
+      result.session_id = data.session_id;
+      narrative = '';
+      if (result.outcome && result.outcome !== 'answered') {
+        renderGuardResult(result, { card });
+        card?.classList.remove('is-streaming');
+        return;
+      }
+      renderResult(result, { card });
+      setTurnNarrative(card, '', true);
+      const tag = card?.querySelector('.narrative-tag');
+      if (tag) tag.textContent = '正在组织分析结论…';
+      followNarrative(card);
+    } else if (event === 'delta') {
+      narrative += data.delta || '';
+      setTurnNarrative(card, narrative, true);
+      followNarrative(card);
+    } else if (event === 'reset') {
+      narrative = data.text || '';
+      setTurnNarrative(card, narrative, true);
+    } else if (event === 'thinking') {
+      if (!narrative) {
+        const box = card?.querySelector('.narrative-text');
+        if (box) {
+          box.innerHTML =
+            '<span class="narrative-thinking"><span class="thinking-dot"></span>模型正在组织分析结论…</span>';
+        }
+      }
+    } else if (event === 'narrative') {
+      result.answer = data.text || narrative || result.answer;
+      result.narrative = { mode: data.mode, model: data.model };
+      narrative = result.answer;
+      setTurnNarrative(card, narrative, false);
+      setNarrativeTag(card, result.narrative);
+      followNarrative(card);
+    } else if (event === 'done') {
+      completed = true;
+      if (data.session) state.session = data.session;
+      if (result) {
+        result.elapsed_ms = data.elapsed_ms ?? result.elapsed_ms;
+        result.trace_id = data.trace_id || result.trace_id;
+      }
+      const turnMeta = card?.querySelector('.turn-meta');
+      if (turnMeta && result) {
+        turnMeta.innerHTML = `<span>${escapeHtml(result.plan?.time_range || '')}</span><span>${escapeHtml(result.elapsed_ms)} 毫秒</span>`;
+      }
+      card?.classList.remove('is-streaming');
+    } else if (event === 'cancelled') {
+      throw new DOMException(data.message || '查询已取消', 'AbortError');
+    } else if (event === 'error') {
+      throw new Error(data.message || '流式查询失败');
+    }
+  };
   while (true) {
     const { value, done } = await reader.read();
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
-    let index = buffer.indexOf('\n\n');
-    while (index >= 0) {
-      const frame = buffer.slice(0, index);
-      buffer = buffer.slice(index + 2);
-      const parsed = parseSseFrame(frame);
-      if (parsed) {
-        const { event, data } = parsed;
-        if (event === 'start') {
-          if (data.trace_id) state.activeTraceId = data.trace_id;
-          updateStreamStage(card, data);
-        } else if (event === 'status') {
-          updateStreamStage(card, data);
-        } else if (event === 'result') {
-          result = data.result;
-          result.session_id = data.session_id;
-          narrative = '';
-          if (result.outcome && result.outcome !== 'answered') {
-            renderGuardResult(result, { card });
-            card?.classList.remove('is-streaming');
-            continue;
-          }
-          renderResult(result, { card });
-          setTurnNarrative(card, '', true);
-          const tag = card?.querySelector('.narrative-tag');
-          if (tag) tag.textContent = '正在组织分析结论…';
-          followNarrative(card);
-        } else if (event === 'delta') {
-          narrative += data.delta || '';
-          setTurnNarrative(card, narrative, true);
-          followNarrative(card);
-        } else if (event === 'reset') {
-          narrative = data.text || '';
-          setTurnNarrative(card, narrative, true);
-        } else if (event === 'thinking') {
-          if (!narrative) {
-            const box = card?.querySelector('.narrative-text');
-            if (box) {
-              box.innerHTML =
-                '<span class="narrative-thinking"><span class="thinking-dot"></span>模型正在组织分析结论…</span>';
-            }
-          }
-        } else if (event === 'narrative') {
-          result.answer = data.text || narrative || result.answer;
-          result.narrative = { mode: data.mode, model: data.model };
-          narrative = result.answer;
-          setTurnNarrative(card, narrative, false);
-          setNarrativeTag(card, result.narrative);
-          followNarrative(card);
-        } else if (event === 'done') {
-          completed = true;
-          if (data.session) state.session = data.session;
-          if (result) {
-            result.elapsed_ms = data.elapsed_ms ?? result.elapsed_ms;
-            result.trace_id = data.trace_id || result.trace_id;
-          }
-          const turnMeta = card?.querySelector('.turn-meta');
-          if (turnMeta && result) {
-            turnMeta.innerHTML = `<span>${escapeHtml(result.plan?.time_range || '')}</span><span>${escapeHtml(result.elapsed_ms)} 毫秒</span>`;
-          }
-          card?.classList.remove('is-streaming');
-        } else if (event === 'cancelled') {
-          throw new DOMException(data.message || '查询已取消', 'AbortError');
-                  } else if (event === 'error') {
-                            throw new Error(data.message || '流式查询失败');
-        }
-      }
-      index = buffer.indexOf('\n\n');
-    }
+    buffer = consumeSseBuffer(buffer, handleFrame);
   }
+  consumeSseBuffer(buffer + decoder.decode(), handleFrame, { flush: true });
   if (!result) throw new Error('流式响应未返回查询结果');
   if (!completed) throw new Error('连接提前结束，请重新尝试');
   if (state.session) {

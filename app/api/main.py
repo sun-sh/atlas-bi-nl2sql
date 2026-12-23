@@ -1,84 +1,43 @@
 from __future__ import annotations
 
+import json
+import os
+import threading
 import time
 from pathlib import Path
 from typing import Any, Iterator
 
-from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request
+from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
 
+from app.api.routers.data_platform import build_data_platform_router
+from app.api.routers.evaluation import build_evaluation_router
+from app.api.routers.models import build_models_router
+from app.api.schemas import QueryRequest, SessionCreateRequest
 from app.nl2sql.analytics import overview_metrics
-from app.nl2sql.data_assets import data_assets_overview
-from app.nl2sql.data_platform import (
-    DEFAULT_WORKSPACE,
-    DataPlatformError,
-    DataSourceNotFound,
-    PermissionDenied,
-    activate_query_source,
-    active_query_database,
-    create_metric,
-    create_quality_rule,
-    create_workspace,
-    data_service_query,
-    dispatch_due_syncs,
-    ensure_data_platform,
-    list_data_sources,
-    list_metrics,
-    list_quality_rules,
-    list_workspaces,
-    platform_overview,
-    register_data_source,
-    run_quality,
-    sync_data_source,
-)
-from app.nl2sql.evaluation_tasks import (
-    ActiveEvaluationTaskError,
-    DatasetNotFound,
-    ModelUnavailableError,
-    TaskStateError,
-    add_feedback,
-    cancel_evaluation_task,
-    claim_next_evaluation_task,
-    compare_evaluation_tasks,
-    create_dataset,
-    create_evaluation_task,
-    approve_regression_candidates,
-    create_experiment,
-    execute_evaluation_task,
-    ingest_failed_cases,
-    get_evaluation_task,
-    list_datasets,
-    list_evaluation_tasks,
-    list_experiments,
-    list_feedback,
-    list_regression_candidates,
-    retry_evaluation_task,
-)
-from app.nl2sql.model_config import (
-    ModelConfigurationError,
-    available_models,
-    candidate_config,
-    get_model_config,
-    model_error_message,
-    save_model_config,
-    test_model_chat,
-)
+from app.nl2sql.data_platform import active_query_database
+from app.nl2sql.harness import is_cancelled, register_cancel, release_cancel, request_cancel
+from app.nl2sql.model_config import available_models, get_model_config
+from app.nl2sql.model_runtime import snapshot as model_metrics_snapshot
 from app.nl2sql.result_insight import (
     NarrativeResult,
     digest_from_result,
-    narrative_warnings,
     narrate_result,
+    narrative_warnings,
     rule_narrative,
     stream_result_narrative,
     validate_narrative,
 )
 from app.nl2sql.runtime_metrics import observe, snapshot as metrics_snapshot
-from app.nl2sql.model_runtime import snapshot as model_metrics_snapshot
 from app.nl2sql.seed import generate_database
-from app.nl2sql.session_store import append_turn, create_session, delete_session, get_session, list_sessions
-from app.nl2sql.harness import is_cancelled, register_cancel, release_cancel, request_cancel
+from app.nl2sql.session_store import (
+    append_turn,
+    create_session,
+    delete_session,
+    get_session,
+    list_sessions,
+)
 from app.nl2sql.settings import get_settings
 from app.nl2sql.sql_engine import QueryTarget
 from app.nl2sql.workflow import get_retriever, query_stream_events, run_query
@@ -103,22 +62,18 @@ async def security_headers(request, call_next):
     return response
 
 
-_RATE_LOCK = __import__("threading").Lock()
+_RATE_LOCK = threading.Lock()
 _RATE_BUCKETS: dict[str, tuple[float, float]] = {}
-_RATE_LIMIT_PER_MINUTE = max(1, int(__import__("os").getenv("QUERY_RATE_LIMIT_PER_MINUTE", "30")))
+_RATE_LIMIT_PER_MINUTE = max(1, int(os.getenv("QUERY_RATE_LIMIT_PER_MINUTE", "30")))
 _RATE_BUCKET_LIMIT = 4096
 
 
 def _check_query_rate(remote_addr: str | None) -> None:
     """Bounded per-process query admission; return 429 instead of silent spending."""
-    import time
-
     key = remote_addr or "unknown"
     now = time.monotonic()
     with _RATE_LOCK:
         if key not in _RATE_BUCKETS and len(_RATE_BUCKETS) >= _RATE_BUCKET_LIMIT:
-            # Bound accidental memory growth from spoofed source addresses.
-            # Evict the least-recently-refilled entry before adding a new one.
             oldest = min(_RATE_BUCKETS, key=lambda item: _RATE_BUCKETS[item][1])
             _RATE_BUCKETS.pop(oldest, None)
         tokens, last = _RATE_BUCKETS.get(key, (float(_RATE_LIMIT_PER_MINUTE), now))
@@ -137,98 +92,16 @@ def _require_admin_token(x_admin_token: str | None = Header(default=None)) -> No
     if x_admin_token != expected:
         raise HTTPException(status_code=401, detail="需要有效的管理令牌")
 
+
+def _ensure_default_db() -> None:
+    if not settings.db_path.exists():
+        generate_database(settings.db_path)
+
+
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
-
-
-class QueryRequest(BaseModel):
-    question: str = Field(min_length=2, max_length=300)
-    session_id: str | None = Field(default=None, max_length=64)
-    request_id: str | None = Field(default=None, max_length=64)
-
-
-class SessionCreateRequest(BaseModel):
-    title: str | None = Field(default=None, max_length=40)
-
-
-class ModelSettingsRequest(BaseModel):
-    enabled: bool = False
-    provider: str = "custom"
-    base_url: str = "https://api.openai.com/v1"
-    model: str = ""
-    api_key: str | None = None
-    clear_api_key: bool = False
-
-
-class ModelProbeRequest(BaseModel):
-    provider: str = "custom"
-    base_url: str = "https://api.openai.com/v1"
-    model: str = ""
-    api_key: str | None = None
-
-
-class EvaluationTaskCreateRequest(BaseModel):
-    label: str | None = Field(default=None, max_length=80)
-    workers: int = Field(default=3, ge=1, le=3)
-    dataset_id: str = "dataset_v3_100"
-    experiment_id: str | None = None
-    priority: int = Field(default=5, ge=1, le=9)
-
-
-class DatasetCreateRequest(BaseModel):
-    name: str = Field(min_length=2, max_length=80)
-    version: str = Field(default="v1", max_length=40)
-    description: str = Field(default="", max_length=240)
-    case_ids: list[str] = Field(min_length=1, max_length=500)
-
-
-class ExperimentCreateRequest(BaseModel):
-    name: str = Field(min_length=2, max_length=80)
-    dataset_id: str
-    hypothesis: str = Field(default="", max_length=240)
-
-
-class FeedbackCreateRequest(BaseModel):
-    task_id: str
-    case_id: str
-    category: str
-    note: str = Field(default="", max_length=500)
-
-
-class RegressionCandidateApproveRequest(BaseModel):
-    candidate_ids: list[str] = Field(min_length=1, max_length=500)
-    name: str = Field(min_length=2, max_length=80)
-    version: str = Field(default="v1", max_length=40)
-
-
-class SourceCreateRequest(BaseModel):
-    workspace_id: str = DEFAULT_WORKSPACE
-    name: str = Field(min_length=2, max_length=80)
-    kind: str
-    location: str = ""
-    sync_mode: str = "snapshot"
-    sensitivity: str = "internal"
-    schedule_minutes: int = Field(default=0, ge=0, le=10080)
-    dsn: str = Field(default="", max_length=2000)
-
-
-class MetricCreateRequest(BaseModel):
-    workspace_id: str = DEFAULT_WORKSPACE
-    name: str = Field(min_length=2, max_length=60)
-    grain: str = Field(default="", max_length=60)
-    definition: str = Field(min_length=1, max_length=500)
-    owner: str = Field(default="", max_length=60)
-    status: str = "draft"
-
-
-class QualityRuleCreateRequest(BaseModel):
-    workspace_id: str = DEFAULT_WORKSPACE
-    source_id: str
-    name: str = Field(min_length=2, max_length=80)
-    rule_type: str
-    table_name: str
-    column_name: str = ""
-    expression: str = ""
-    severity: str = "error"
+app.include_router(build_data_platform_router(_require_admin_token))
+app.include_router(build_evaluation_router(_require_admin_token, _ensure_default_db))
+app.include_router(build_models_router(_require_admin_token, lambda: available_models))
 
 
 EXAMPLES = [
@@ -395,8 +268,6 @@ def query(payload: QueryRequest, request: Request) -> dict:
 
 
 def _sse(event: str, data: dict[str, Any]) -> str:
-    import json
-
     payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
     return f"event: {event}\ndata: {payload}\n\n"
 
@@ -469,10 +340,7 @@ def _stream_turn(
             yield _sse("cancelled", {"message": "查询已取消", "trace_id": trace_id})
             return
         if event.get("type") == "stage":
-            yield _sse(
-                "status",
-                _stream_stage(event["node"], state_data),
-            )
+            yield _sse("status", _stream_stage(event["node"], state_data))
         elif event.get("type") == "result":
             result = event["result"]
     if result is None:
@@ -603,343 +471,3 @@ def query_stream(payload: QueryRequest, request: Request) -> StreamingResponse:
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
-
-
-
-@app.get("/api/data-assets")
-def data_assets() -> dict:
-    return data_assets_overview()
-
-
-@app.get("/api/data-platform")
-def data_platform(
-    workspace_id: str = DEFAULT_WORKSPACE,
-    _: None = Depends(_require_admin_token),
-) -> dict:
-    try:
-        return platform_overview(workspace_id)
-    except DataPlatformError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@app.get("/api/data-platform/workspaces")
-def data_platform_workspaces(_: None = Depends(_require_admin_token)) -> dict:
-    return {"workspaces": list_workspaces()}
-
-
-@app.post("/api/data-platform/workspaces", status_code=201)
-def create_data_workspace(payload: dict, _: None = Depends(_require_admin_token)) -> dict:
-    try:
-        return create_workspace(name=str(payload.get("name", "")), description=str(payload.get("description", "")))
-    except PermissionDenied as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
-    except DataPlatformError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@app.get("/api/data-platform/sources")
-def data_platform_sources(
-    workspace_id: str = DEFAULT_WORKSPACE,
-    _: None = Depends(_require_admin_token),
-) -> dict:
-    return {"sources": list_data_sources(workspace_id)}
-
-
-@app.post("/api/data-platform/sources", status_code=201)
-def register_platform_source(payload: SourceCreateRequest, _: None = Depends(_require_admin_token)) -> dict:
-    try:
-        return register_data_source(**payload.model_dump())
-    except PermissionDenied as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
-    except DataPlatformError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@app.post("/api/data-platform/sources/{source_id}/sync")
-def sync_platform_source(source_id: str, _: None = Depends(_require_admin_token)) -> dict:
-    try:
-        return sync_data_source(source_id)
-    except PermissionDenied as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
-    except DataPlatformError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@app.get("/api/data-platform/metrics")
-def data_platform_metrics(
-    workspace_id: str = DEFAULT_WORKSPACE,
-    _: None = Depends(_require_admin_token),
-) -> dict:
-    return {"metrics": list_metrics(workspace_id)}
-
-
-@app.post("/api/data-platform/metrics", status_code=201)
-def add_data_platform_metric(payload: MetricCreateRequest, _: None = Depends(_require_admin_token)) -> dict:
-    try:
-        return create_metric(**payload.model_dump())
-    except PermissionDenied as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
-    except DataPlatformError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@app.get("/api/data-platform/quality-rules")
-def data_platform_quality_rules(
-    workspace_id: str = DEFAULT_WORKSPACE,
-    _: None = Depends(_require_admin_token),
-) -> dict:
-    return {"rules": list_quality_rules(workspace_id)}
-
-
-@app.post("/api/data-platform/quality-rules", status_code=201)
-def add_data_platform_quality_rule(payload: QualityRuleCreateRequest, _: None = Depends(_require_admin_token)) -> dict:
-    try:
-        return create_quality_rule(**payload.model_dump())
-    except PermissionDenied as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
-    except DataPlatformError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@app.post("/api/data-platform/sources/{source_id}/quality")
-def run_platform_quality(source_id: str, workspace_id: str = DEFAULT_WORKSPACE, _: None = Depends(_require_admin_token)) -> dict:
-    try:
-        return run_quality(workspace_id, source_id)
-    except PermissionDenied as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
-    except DataPlatformError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@app.post("/api/data-platform/sources/{source_id}/activate")
-def activate_data_source(source_id: str, _: None = Depends(_require_admin_token)) -> dict:
-    try:
-        return activate_query_source(source_id)
-    except DataSourceNotFound as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except PermissionDenied as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
-    except DataPlatformError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@app.get("/api/data-platform/data-service")
-def query_data_service(
-    source_id: str,
-    table: str,
-    limit: int = 100,
-    workspace_id: str = DEFAULT_WORKSPACE,
-    _: None = Depends(_require_admin_token),
-) -> dict:
-    try:
-        return data_service_query(workspace_id, source_id, table, limit=limit)
-    except PermissionDenied as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
-    except DataPlatformError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@app.post("/api/data-platform/scheduler/run")
-def run_data_scheduler(_: None = Depends(_require_admin_token)) -> dict:
-    try:
-        return dispatch_due_syncs()
-    except PermissionDenied as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
-
-
-@app.get("/api/evaluation/datasets")
-def evaluation_datasets(_: None = Depends(_require_admin_token)) -> dict:
-    return {"datasets": list_datasets()}
-
-
-@app.post("/api/evaluation/datasets", status_code=201)
-def create_evaluation_dataset(payload: DatasetCreateRequest, _: None = Depends(_require_admin_token)) -> dict:
-    try:
-        return create_dataset(**payload.model_dump())
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@app.get("/api/evaluation/experiments")
-def evaluation_experiments(_: None = Depends(_require_admin_token)) -> dict:
-    return {"experiments": list_experiments()}
-
-
-@app.post("/api/evaluation/experiments", status_code=201)
-def create_evaluation_experiment(payload: ExperimentCreateRequest, _: None = Depends(_require_admin_token)) -> dict:
-    try:
-        return create_experiment(**payload.model_dump())
-    except DatasetNotFound as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@app.get("/api/evaluation/feedback")
-def evaluation_feedback(
-    status: str | None = None, _: None = Depends(_require_admin_token)
-) -> dict:
-    return {"feedback": list_feedback(status)}
-
-
-@app.post("/api/evaluation/feedback", status_code=201)
-def create_evaluation_feedback(payload: FeedbackCreateRequest, _: None = Depends(_require_admin_token)) -> dict:
-    try:
-        return add_feedback(**payload.model_dump())
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@app.post("/api/evaluation/tasks/{task_id}/regression-candidates", status_code=201)
-def create_regression_candidates(task_id: str, _: None = Depends(_require_admin_token)) -> dict:
-    try:
-        candidates = ingest_failed_cases(task_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return {"candidates": candidates, "count": len(candidates)}
-
-
-@app.get("/api/evaluation/regression-candidates")
-def regression_candidates(
-    status: str | None = None, _: None = Depends(_require_admin_token)
-) -> dict:
-    return {"candidates": list_regression_candidates(status)}
-
-
-@app.post("/api/evaluation/regression-candidates/approve", status_code=201)
-def approve_candidates(
-    payload: RegressionCandidateApproveRequest,
-    _: None = Depends(_require_admin_token),
-) -> dict:
-    try:
-        return approve_regression_candidates(
-            payload.candidate_ids,
-            name=payload.name,
-            version=payload.version,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@app.post("/api/evaluation/tasks/{task_id}/cancel")
-def cancel_evaluation(task_id: str, _: None = Depends(_require_admin_token)) -> dict:
-    try:
-        return cancel_evaluation_task(task_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except TaskStateError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-
-@app.post("/api/evaluation/tasks/{task_id}/retry", status_code=202)
-def retry_evaluation(task_id: str, background_tasks: BackgroundTasks, _: None = Depends(_require_admin_token)) -> dict:
-    try:
-        task = retry_evaluation_task(task_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except TaskStateError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    background_tasks.add_task(execute_evaluation_task, task["id"])
-    return task
-
-
-@app.post("/api/evaluation/queue/claim")
-def claim_evaluation_queue(_: None = Depends(_require_admin_token)) -> dict:
-    task = claim_next_evaluation_task()
-    return {"task": task, "claimed": bool(task)}
-
-
-@app.get("/api/evaluation")
-def evaluation(_: None = Depends(_require_admin_token)) -> dict:
-    """Legacy synchronous evaluation; disabled unless explicitly opted in."""
-    import os
-
-    if os.getenv("ATLAS_ENABLE_SYNC_EVALUATION") != "1":
-        raise HTTPException(
-            status_code=410,
-            detail="同步评测兼容入口已停用，请使用 POST /api/evaluation/tasks",
-        )
-    from app.nl2sql.evaluation import run_evaluation
-
-    if not settings.db_path.exists():
-        generate_database(settings.db_path)
-    return run_evaluation()
-
-
-@app.get("/api/evaluation/tasks")
-def evaluation_tasks(limit: int = 20, _: None = Depends(_require_admin_token)) -> dict:
-    return list_evaluation_tasks(limit)
-
-
-@app.post("/api/evaluation/tasks", status_code=202)
-def start_evaluation_task(payload: EvaluationTaskCreateRequest, background_tasks: BackgroundTasks, _: None = Depends(_require_admin_token)) -> dict:
-    try:
-        task = create_evaluation_task(
-            label=payload.label,
-            workers=payload.workers,
-            dataset_id=payload.dataset_id,
-            experiment_id=payload.experiment_id,
-            priority=payload.priority,
-        )
-    except ModelUnavailableError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except ActiveEvaluationTaskError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except DatasetNotFound as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    # The explicit id only executes this newly queued task. Other pending
-    # tasks are consumed by the queue worker / claim endpoint.
-    background_tasks.add_task(execute_evaluation_task, task["id"])
-    return task
-
-
-@app.get("/api/evaluation/tasks/{task_id}")
-def evaluation_task_detail(task_id: str, _: None = Depends(_require_admin_token)) -> dict:
-    task = get_evaluation_task(task_id)
-    if task is None:
-        raise HTTPException(status_code=404, detail="评测任务不存在")
-    return task
-
-
-@app.get("/api/evaluation/compare")
-def evaluation_compare(
-    baseline: str, candidate: str, _: None = Depends(_require_admin_token)
-) -> dict:
-    try:
-        return compare_evaluation_tasks(baseline, candidate)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail=f"评测任务不存在：{exc.args[0]}") from exc
-
-@app.get("/api/model/config")
-def model_config(_: None = Depends(_require_admin_token)) -> dict:
-    return get_model_config().public()
-
-
-@app.put("/api/model/config")
-def update_model_config(payload: ModelSettingsRequest, _: None = Depends(_require_admin_token)) -> dict:
-    try:
-        saved = save_model_config(**payload.model_dump())
-        return saved.public()
-    except ModelConfigurationError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@app.post("/api/model/models")
-def list_models(payload: ModelProbeRequest, _: None = Depends(_require_admin_token)) -> dict:
-    try:
-        config = candidate_config(**payload.model_dump())
-        return {"models": available_models(config)}
-    except Exception as exc:
-        raise HTTPException(status_code=422, detail=model_error_message(exc)) from exc
-
-
-@app.post("/api/model/test")
-def test_model(payload: ModelProbeRequest, _: None = Depends(_require_admin_token)) -> dict:
-    try:
-        config = candidate_config(**payload.model_dump())
-        reply = test_model_chat(config)
-        return {"status": "ok", "reply": reply}
-    except Exception as exc:
-        raise HTTPException(status_code=422, detail=model_error_message(exc)) from exc
