@@ -821,3 +821,39 @@ def test_dbapi_adapter_enforces_session_read_only_for_postgres_and_mysql(monkeyp
         "SET SESSION MAX_EXECUTION_TIME = 4000",
         "SELECT 1 AS n",
     ]
+
+
+def test_dbapi_adapter_rejects_unsafe_sql_before_connecting(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    from app.nl2sql import sql_engine
+
+    called = False
+
+    def fail_connect(*args, **kwargs):
+        nonlocal called
+        called = True
+        raise AssertionError("DBAPIAdapter must reject unsafe SQL before connecting")
+
+    monkeypatch.setitem(sys.modules, "psycopg", SimpleNamespace(connect=fail_connect))
+    monkeypatch.setitem(sys.modules, "pymysql", SimpleNamespace(connect=fail_connect))
+
+    for dialect, dsn in (
+        ("postgres", "postgresql://reader:pw@db/atlas"),
+        ("mysql", "mysql://reader:pw@db/atlas"),
+    ):
+        adapter = sql_engine.DBAPIAdapter(dsn, dialect)
+        for bad_sql in (
+            "DELETE FROM orders",
+            "UPDATE orders SET status = 'paid'",
+            "SET statement_timeout = 1",
+            "BEGIN",
+            "COMMIT",
+            "SELECT 1; DELETE FROM orders",
+            "WITH d AS (DELETE FROM orders RETURNING order_id) SELECT channel FROM orders",
+        ):
+            with pytest.raises(SQLValidationError):
+                adapter.execute(bad_sql, limit=5, timeout_seconds=2)
+
+    assert called is False

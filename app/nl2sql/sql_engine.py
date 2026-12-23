@@ -131,12 +131,37 @@ class SQLiteAdapter:
         }
 
 
+def _validate_readonly_adapter_sql(sql: str, dialect: str) -> str:
+    """Enforce a standalone single-statement read-only SELECT contract inside DBAPIAdapter."""
+    text = str(sql or "").strip().rstrip(";").strip()
+    if not text:
+        raise SQLValidationError("SQL 为空")
+    parse_dialect = SQL_DIALECTS.get(dialect, dialect)
+    try:
+        statements = sqlglot.parse(text, read=parse_dialect)
+    except Exception as exc:
+        raise SQLValidationError(f"SQL 语法无法解析：{exc}") from exc
+    if len(statements) != 1:
+        raise SQLValidationError("只允许单条 SQL")
+    statement = statements[0]
+    if not isinstance(statement, exp.Select):
+        raise SQLValidationError("只允许 SELECT 查询")
+    for node in statement.walk():
+        if isinstance(node, _FORBIDDEN_SQL_NODES):
+            raise SQLValidationError("只允许纯只读 SELECT 查询，禁止包含写入、DDL 或加锁子句")
+    for cte in statement.find_all(exp.CTE):
+        if not isinstance(cte.this, exp.Query):
+            raise SQLValidationError("CTE 内部只允许只读 SELECT 查询")
+    return statement.sql(dialect=parse_dialect)
+
+
 class DBAPIAdapter:
     """Read-only DB-API adapter used by opt-in PostgreSQL/MySQL targets.
 
     Import is intentionally deferred so the core demo does not require either
-    driver. The adapter enforces a read-only SQL prefix and bounded fetches;
-    server-side timeout and statement limits must also be configured by the DBA.
+    driver. The adapter independently enforces a single-statement read-only
+    SELECT contract before connecting, sets session-level read-only and timeout
+    controls per query, and bounds fetched rows.
     """
 
     def __init__(self, dsn: str, dialect: str):
@@ -182,7 +207,20 @@ class DBAPIAdapter:
             )
         raise QueryAdapterError(f"unsupported adapter dialect: {self.dialect}")
 
-    def execute(
+    def _configure_session(self, cursor, timeout_ms: int) -> None:
+        if self.dialect == "postgres":
+            # autocommit=True means SET LOCAL would only live for this statement.
+            # The connection is per query, so session-level read-only and timeout
+            # settings stay scoped by connection lifetime. PostgreSQL SET does
+            # not accept server-side parameter placeholders.
+            cursor.execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
+            cursor.execute("SET default_transaction_read_only = on")
+            cursor.execute(f"SET statement_timeout = {timeout_ms}")
+        elif self.dialect == "mysql":
+            cursor.execute("SET SESSION TRANSACTION READ ONLY")
+            cursor.execute(f"SET SESSION MAX_EXECUTION_TIME = {timeout_ms}")
+
+    def _execute_unchecked(
         self,
         sql: str,
         *,
@@ -190,6 +228,11 @@ class DBAPIAdapter:
         timeout_seconds: float,
         cancel_trace_id: str | None = None,
     ) -> dict[str, Any]:
+        """Execute SQL with session-level read-only and timeout controls.
+
+        Public callers must go through ``execute()``, which enforces the AST
+        read-only SELECT boundary before opening a connection.
+        """
         if cancel_trace_id and is_cancelled(cancel_trace_id):
             raise QueryCancelled("查询已取消")
         started = time.perf_counter()
@@ -209,18 +252,7 @@ class DBAPIAdapter:
             try:
                 try:
                     timeout_ms = max(1, int(timeout_seconds * 1000))
-                    if self.dialect == "postgres":
-                        # autocommit=True means SET LOCAL would only live for
-                        # this statement. The connection is per query, so
-                        # session-level read-only and timeout settings stay
-                        # scoped by connection lifetime. PostgreSQL SET does
-                        # not accept server-side parameter placeholders.
-                        cursor.execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
-                        cursor.execute("SET default_transaction_read_only = on")
-                        cursor.execute(f"SET statement_timeout = {timeout_ms}")
-                    elif self.dialect == "mysql":
-                        cursor.execute("SET SESSION TRANSACTION READ ONLY")
-                        cursor.execute(f"SET SESSION MAX_EXECUTION_TIME = {timeout_ms}")
+                    self._configure_session(cursor, timeout_ms)
                     cursor.execute(sql)
                 except Exception as exc:
                     message = self._safe_error(exc)
@@ -229,6 +261,7 @@ class DBAPIAdapter:
                         "canceling statement" in lowered
                         or "query execution was interrupted" in lowered
                         or "maximum statement execution time" in lowered
+                        or "max_execution_time" in lowered
                     ):
                         raise TimeoutError(
                             f"{self.dialect} 查询超过 {timeout_seconds:g} 秒执行上限"
@@ -250,6 +283,22 @@ class DBAPIAdapter:
             "truncated": len(rows) > limit,
             "elapsed_ms": round((time.perf_counter() - started) * 1000, 2),
         }
+
+    def execute(
+        self,
+        sql: str,
+        *,
+        limit: int,
+        timeout_seconds: float,
+        cancel_trace_id: str | None = None,
+    ) -> dict[str, Any]:
+        safe_sql = _validate_readonly_adapter_sql(sql, self.dialect)
+        return self._execute_unchecked(
+            safe_sql,
+            limit=limit,
+            timeout_seconds=timeout_seconds,
+            cancel_trace_id=cancel_trace_id,
+        )
 
 
 def adapter_for(target: QueryTarget) -> QueryAdapter:
