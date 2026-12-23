@@ -6,12 +6,12 @@ Atlas BI treats model output as untrusted input. SQL is parsed and validated bef
 
 ## Enforced controls
 
-- Single-statement `SELECT` only.
+- Single-statement read-only `SELECT` only; full-AST rejection of nested DML/DDL/locking clauses (including writable PostgreSQL CTEs such as `WITH d AS (DELETE ...)` and `SELECT INTO` / `FOR UPDATE`).
 - AST validation with sqlglot before execution.
 - Authorized table and function allowlists.
 - Explicit column selection; `SELECT *` is rejected.
 - Sensitive-column blocking.
-- Read-only database URI.
+- Read-only SQLite URI and session-level `READ ONLY` enforcement on PostgreSQL/MySQL DB-API adapters (`SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY`, `SET default_transaction_read_only = on`, `SET SESSION TRANSACTION READ ONLY`).
 - Bounded result rows.
 - Bounded SQL repair attempts.
 - Server-side model credential storage with masked read responses.

@@ -738,3 +738,88 @@ def test_validator_allows_replace_function_and_keyword_literals():
     assert validate_sql("SELECT COUNT(*) AS n FROM orders WHERE channel = 'Spring Update'")
     with pytest.raises(SQLValidationError):
         validate_sql("UPDATE orders SET status = 'paid'")
+
+
+def test_validator_rejects_writable_ctes_select_into_and_row_locks():
+    cases = [
+        ("postgresql", "WITH d AS (DELETE FROM orders RETURNING order_id) SELECT channel FROM orders"),
+        ("postgresql", "WITH u AS (UPDATE orders SET status = 'cancelled' RETURNING order_id) SELECT channel FROM orders"),
+        ("postgresql", "WITH i AS (INSERT INTO orders(order_id) VALUES ('x') RETURNING order_id) SELECT channel FROM orders"),
+        ("postgresql", "SELECT channel INTO orders_copy FROM orders"),
+        ("postgresql", "SELECT channel FROM orders FOR UPDATE"),
+        ("mysql", "SELECT channel FROM orders FOR UPDATE"),
+        ("mysql", "SELECT channel FROM orders LOCK IN SHARE MODE"),
+    ]
+    for dialect, sql in cases:
+        with pytest.raises(SQLValidationError):
+            validate_sql(sql, dialect=dialect)
+
+    readonly_cte = (
+        "WITH paid AS (SELECT channel, paid_amount FROM orders WHERE status = 'paid') "
+        "SELECT channel, SUM(paid_amount) AS revenue FROM paid GROUP BY channel"
+    )
+    assert "WITH PAID AS" in validate_sql(readonly_cte, dialect="postgresql").upper()
+
+
+def test_dbapi_adapter_enforces_session_read_only_for_postgres_and_mysql(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    from app.nl2sql import sql_engine
+
+    def make_fake_driver(executed):
+        class FakeCursor:
+            description = [("n",)]
+
+            def execute(self, sql, params=None):
+                executed.append((sql, params))
+
+            def fetchmany(self, size):
+                return [(1,)]
+
+            def close(self):
+                pass
+
+        class FakeConn:
+            def cursor(self):
+                return FakeCursor()
+
+            def close(self):
+                pass
+
+        return FakeConn()
+
+    pg_executed = []
+    monkeypatch.setitem(
+        sys.modules,
+        "psycopg",
+        SimpleNamespace(connect=lambda dsn, autocommit: make_fake_driver(pg_executed)),
+    )
+    sql_engine.DBAPIAdapter("postgresql://reader:pw@db/atlas", "postgres").execute(
+        "SELECT 1 AS n", limit=5, timeout_seconds=3
+    )
+    pg_sqls = [sql for sql, _ in pg_executed]
+    assert pg_sqls == [
+        "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY",
+        "SET default_transaction_read_only = on",
+        "SET statement_timeout = %s",
+        "SELECT 1 AS n",
+    ]
+    assert pg_executed[2][1] == (3000,)
+
+    mysql_executed = []
+    monkeypatch.setitem(
+        sys.modules,
+        "pymysql",
+        SimpleNamespace(connect=lambda **kwargs: make_fake_driver(mysql_executed)),
+    )
+    sql_engine.DBAPIAdapter("mysql://reader:pw@db/atlas", "mysql").execute(
+        "SELECT 1 AS n", limit=5, timeout_seconds=4
+    )
+    mysql_sqls = [sql for sql, _ in mysql_executed]
+    assert mysql_sqls == [
+        "SET SESSION TRANSACTION READ ONLY",
+        "SET SESSION MAX_EXECUTION_TIME = %s",
+        "SELECT 1 AS n",
+    ]
+    assert mysql_executed[1][1] == (4000,)

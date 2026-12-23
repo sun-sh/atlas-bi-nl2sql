@@ -56,7 +56,7 @@ Scope: correctness, evaluation integrity, data/security boundaries, operations, 
 - **Separate answer and plan metrics.** Reports track `answer_correct` and `plan_correct` independently, because a valid query result can coexist with a mismatched plan label and vice versa.
 - **Deterministic vs. model paths.** The rule-equivalence (103/103) and natural-language (15/15) suites test the deterministic rule path, not LLM capability. The earlier 10/10 colloquial set was a development artifact; the current frozen snapshot is 11/13 answer-correct and 9/13 plan-correct.
 - **Evidence-only retrieval.** On the five-table demo schema, schema retrieval is used as evidence only by default and has not shown a stable generation gain.
-- **Local single-process runtime.** PostgreSQL/MySQL are opt-in DB-API adapters without live integration tests or connection pooling, and external-source data services remain intentionally unsupported. The app does not provide distributed evaluation, cross-worker metrics, secret encryption at rest, SSO, tenant isolation, or row-level security.
+- **Local single-process runtime.** PostgreSQL/MySQL adapters enforce session-level read-only transactions before execution, and CI `postgres-integration` verifies both AST and session read-only enforcement against live PostgreSQL 16 with a write-privileged account; pooling, tenant isolation, row-level security, MySQL live integration tests, distributed evaluation, cross-worker metrics, secret encryption at rest, and SSO remain out of scope.
 
 ## Known design limits
 
@@ -64,13 +64,13 @@ Scope: correctness, evaluation integrity, data/security boundaries, operations, 
 - **Retrieval is a scoped experiment.** The five-table demo has no measured generation gain from retrieval supplements; it remains evidence-only by default. Qdrant, BGE and Elasticsearch are extension points, not a claim that RAG improves this benchmark.
 - **LangGraph is used as a bounded state machine.** The graph is intentionally linear with a bounded repair loop. There is no checkpointer, human-in-the-loop interrupt/resume or parallel fan-out; a smaller state machine would express the same current runtime.
 - **Single-process control planes.** Data and evaluation backends are local SQLite services in one FastAPI process. They demonstrate workflow and provenance, not distributed multi-tenant scale.
-- **External adapter boundaries.** PostgreSQL/MySQL adapters are opt-in and lack pooling, live integration tests and active cross-thread cancellation; the SQLite demo is the supported reference deployment.
+- **External adapter boundaries.** PostgreSQL read-only defense-in-depth is verified against live PostgreSQL 16 in CI (`postgres-integration`); pooling, active cross-thread cancellation, and live MySQL integration tests are not yet implemented, and the SQLite demo remains the reference deployment.
 
 ## Verification snapshot
 
 Historical evidence was produced from source hash `1e111260d4bc14392adc72ffdec676e05efdfafafe7f4c44ae6fbe3267aa4178` after the semantic single-source refactor. This is a historical working-tree snapshot, not a commit identifier; new reports add `git_head` and `app_dirty` to make that distinction explicit.
 
-- Full pytest suite: **312 passed** in an approved environment (Windows sandbox blocked pytest temp paths, named pipes and local sockets; the same code passed outside it).
+- Full pytest suite (current CI baseline): **321 passed** in the `test` job (316 non-browser + 5 Playwright E2E), plus the real PostgreSQL 16 read-only check in `postgres-integration`. Historical working-tree snapshot (`1e111260…`) had 312 passed.
 - Rule equivalence (current v3-103): **103/103 raw cases** after adding three unfiltered scalar sales cases; historical v3-100 report remains **100/100**, forced rule path.
 - Natural-language deterministic end-to-end: **15/15 raw cases / 8 fully passed families**.
 - Scope guard: **7/7**.

@@ -30,6 +30,16 @@ ALLOWED_FUNCTIONS = {
 }
 
 SQL_DIALECTS = {"sqlite": "sqlite", "postgresql": "postgres", "mysql": "mysql"}
+_FORBIDDEN_SQL_NODES = tuple(
+    node_cls
+    for name in (
+        "Delete", "Update", "Insert", "Merge", "Drop", "Alter", "Create",
+        "Command", "Copy", "TruncateTable", "Grant", "Revoke", "Set",
+        "Transaction", "Commit", "Rollback", "Pragma", "Attach", "Detach",
+        "Into", "Lock", "LoadData", "Returning",
+    )
+    if (node_cls := getattr(exp, name, None)) is not None
+)
 
 
 class SQLValidationError(ValueError):
@@ -201,10 +211,14 @@ class DBAPIAdapter:
                     timeout_ms = max(1, int(timeout_seconds * 1000))
                     if self.dialect == "postgres":
                         # autocommit=True means SET LOCAL would only live for
-                        # this statement. The connection is per query, so a
-                        # session-level setting is scoped by connection lifetime.
+                        # this statement. The connection is per query, so
+                        # session-level read-only and timeout settings stay
+                        # scoped by connection lifetime.
+                        cursor.execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
+                        cursor.execute("SET default_transaction_read_only = on")
                         cursor.execute("SET statement_timeout = %s", (timeout_ms,))
                     elif self.dialect == "mysql":
+                        cursor.execute("SET SESSION TRANSACTION READ ONLY")
                         cursor.execute("SET SESSION MAX_EXECUTION_TIME = %s", (timeout_ms,))
                     cursor.execute(sql)
                 except Exception as exc:
@@ -258,6 +272,12 @@ def validate_sql(sql: str, *, dialect: str = "sqlite") -> str:
     statement = statements[0]
     if not isinstance(statement, exp.Select):
         raise SQLValidationError("只允许 SELECT 查询")
+    for node in statement.walk():
+        if isinstance(node, _FORBIDDEN_SQL_NODES):
+            raise SQLValidationError("只允许纯只读 SELECT 查询，禁止包含写入、DDL 或加锁子句")
+    for cte in statement.find_all(exp.CTE):
+        if not isinstance(cte.this, exp.Query):
+            raise SQLValidationError("CTE 内部只允许只读 SELECT 查询")
     cte_names = {cte.alias_or_name.lower() for cte in statement.find_all(exp.CTE)}
     table_nodes = [t for t in statement.find_all(exp.Table) if t.name]
     tables = {t.name.lower() for t in table_nodes}
