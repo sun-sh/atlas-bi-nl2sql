@@ -569,7 +569,7 @@ def test_postgres_dbapi_adapter_maps_rows_and_always_closes(monkeypatch):
         statement for statement in captured["statements"]
         if "statement_timeout" in statement
     ]
-    assert timeout_statements == ["SET statement_timeout = %s"]
+    assert timeout_statements == ["SET statement_timeout = 5000"]
     assert captured["autocommit"] is True
     assert captured["cursor_closed"] is True
     assert captured["connection_closed"] is True
@@ -802,10 +802,9 @@ def test_dbapi_adapter_enforces_session_read_only_for_postgres_and_mysql(monkeyp
     assert pg_sqls == [
         "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY",
         "SET default_transaction_read_only = on",
-        "SET statement_timeout = %s",
+        "SET statement_timeout = 3000",
         "SELECT 1 AS n",
     ]
-    assert pg_executed[2][1] == (3000,)
 
     mysql_executed = []
     monkeypatch.setitem(
@@ -819,7 +818,6 @@ def test_dbapi_adapter_enforces_session_read_only_for_postgres_and_mysql(monkeyp
     mysql_sqls = [sql for sql, _ in mysql_executed]
     assert mysql_sqls == [
         "SET SESSION TRANSACTION READ ONLY",
-        "SET SESSION MAX_EXECUTION_TIME = %s",
+        "SET SESSION MAX_EXECUTION_TIME = 4000",
         "SELECT 1 AS n",
     ]
-    assert mysql_executed[1][1] == (4000,)

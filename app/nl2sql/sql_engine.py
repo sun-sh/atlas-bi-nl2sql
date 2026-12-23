@@ -213,17 +213,23 @@ class DBAPIAdapter:
                         # autocommit=True means SET LOCAL would only live for
                         # this statement. The connection is per query, so
                         # session-level read-only and timeout settings stay
-                        # scoped by connection lifetime.
+                        # scoped by connection lifetime. PostgreSQL SET does
+                        # not accept server-side parameter placeholders.
                         cursor.execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
                         cursor.execute("SET default_transaction_read_only = on")
-                        cursor.execute("SET statement_timeout = %s", (timeout_ms,))
+                        cursor.execute(f"SET statement_timeout = {timeout_ms}")
                     elif self.dialect == "mysql":
                         cursor.execute("SET SESSION TRANSACTION READ ONLY")
-                        cursor.execute("SET SESSION MAX_EXECUTION_TIME = %s", (timeout_ms,))
+                        cursor.execute(f"SET SESSION MAX_EXECUTION_TIME = {timeout_ms}")
                     cursor.execute(sql)
                 except Exception as exc:
                     message = self._safe_error(exc)
-                    if "timeout" in message.lower() or "canceling statement" in message.lower():
+                    lowered = message.lower()
+                    if (
+                        "canceling statement" in lowered
+                        or "query execution was interrupted" in lowered
+                        or "maximum statement execution time" in lowered
+                    ):
                         raise TimeoutError(
                             f"{self.dialect} 查询超过 {timeout_seconds:g} 秒执行上限"
                         ) from exc
