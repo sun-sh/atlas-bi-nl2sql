@@ -80,9 +80,14 @@ def test_mysql_nonroot_read_only_and_timeout_defense_in_depth():
     with pytest.raises(QueryAdapterError, match="READ ONLY|read-only|1792"):
         adapter._execute_unchecked("DELETE FROM orders", limit=10, timeout_seconds=5)
 
-    # Real server-side timeout verification via SLEEP() + MAX_EXECUTION_TIME.
+    # Real server-side timeout verification via SLEEP() on a table scan + MAX_EXECUTION_TIME.
+    # MySQL 8 only enforces MAX_EXECUTION_TIME on SELECT queries that read a table.
     with pytest.raises(TimeoutError, match="查询超过"):
-        adapter._execute_unchecked("SELECT SLEEP(2) AS slept", limit=1, timeout_seconds=0.3)
+        adapter._execute_unchecked(
+            "SELECT SLEEP(2) AS slept FROM orders",
+            limit=1,
+            timeout_seconds=0.3,
+        )
 
     with _connect_mysql(admin_dsn) as conn:
         with conn.cursor() as cur:
