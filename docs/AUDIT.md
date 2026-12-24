@@ -64,13 +64,13 @@ Scope: correctness, evaluation integrity, data/security boundaries, operations, 
 - **Retrieval is a scoped experiment.** The five-table demo has no measured generation gain from retrieval supplements; it remains evidence-only by default. Qdrant, BGE and Elasticsearch are extension points, not a claim that RAG improves this benchmark.
 - **LangGraph is used as a bounded state machine.** The graph is intentionally linear with a bounded repair loop. There is no checkpointer, human-in-the-loop interrupt/resume or parallel fan-out; a smaller state machine would express the same current runtime.
 - **Single-process control planes.** Data and evaluation backends are local SQLite services in one FastAPI process. They demonstrate workflow and provenance, not distributed multi-tenant scale.
-- **External adapter boundaries.** PostgreSQL read-only defense-in-depth is verified against live PostgreSQL 16 in CI (`postgres-integration`); pooling, active cross-thread cancellation, and live MySQL integration tests are not yet implemented, and the SQLite demo remains the reference deployment.
+- **External adapter boundaries.** PostgreSQL and MySQL read-only & timeout defense-in-depth are verified against live non-superuser PostgreSQL 16 (`postgres-integration`) and non-root MySQL 8.0 (`mysql-integration`) in CI. External DSNs are encrypted at rest with Fernet (`enc:v1:`), and AST-level tenant RLS (`X-Tenant-Id`) enforces row isolation across domains (`ecommerce` + `saas`). Connection pooling and active cross-thread cancellation remain out of scope for the reference SQLite deployment.
 
 ## Verification snapshot
 
 Historical evidence was produced from source hash `1e111260d4bc14392adc72ffdec676e05efdfafafe7f4c44ae6fbe3267aa4178` after the semantic single-source refactor. This is a historical working-tree snapshot, not a commit identifier; new reports add `git_head` and `app_dirty` to make that distinction explicit.
 
-- Full pytest suite (current CI baseline): **325 passed** in the `test` job (320 non-browser + 5 Playwright E2E), plus non-superuser PostgreSQL 16 (`postgres-integration`) and non-root MySQL 8.0 (`mysql-integration`). Historical working-tree snapshot (`1e111260…`) had 312 passed.
+- Full pytest suite (current CI baseline): **341 passed** in the `test` job (336 non-browser + 5 Playwright E2E, including encrypted DSN at rest, multi-domain SaaS schema generalization, and AST tenant RLS), plus non-superuser PostgreSQL 16 (`postgres-integration`) and non-root MySQL 8.0 (`mysql-integration`). Historical working-tree snapshot (`1e111260…`) had 312 passed.
 - Rule equivalence (current v3-103): **103/103 raw cases** after adding three unfiltered scalar sales cases; historical v3-100 report remains **100/100**, forced rule path.
 - Natural-language deterministic end-to-end: **15/15 raw cases / 8 fully passed families**.
 - Scope guard: **7/7**.

@@ -1,0 +1,211 @@
+version: "2026-12-24-saas-v1"
+domain:
+  id: saas
+  name: B2B SaaS 订阅与用量分析
+  description: 多租户 B2B SaaS 订阅分析业务域，用于验证 Atlas BI 在固定电商五表之外的跨 Schema 泛化与行级权限（RLS）隔离能力。
+
+rls:
+  tenant_column: tenant_id
+  restricted_tables:
+    - saas_accounts
+    - saas_subscriptions
+    - saas_invoices
+    - saas_usage_events
+
+sensitive_columns:
+  - billing_email
+
+tables:
+  - name: saas_accounts
+    label: 企业客户表
+    grain: 每行代表一个企业客户（含所属租户）
+    description: SaaS 平台企业客户主数据
+    key: [account_id]
+    date_column: created_date
+    columns:
+      - name: account_id
+        type: TEXT
+        description: 企业客户唯一标识
+        sensitivity: public
+      - name: tenant_id
+        type: TEXT
+        description: 所属租户标识（行级权限隔离列）
+        sensitivity: public
+      - name: account_name
+        type: TEXT
+        description: 企业名称
+        sensitivity: public
+      - name: billing_email
+        type: TEXT
+        description: 财务联系邮箱（敏感列，禁止直接查询）
+        sensitivity: sensitive
+      - name: plan_tier
+        type: TEXT
+        description: 套餐档位（Starter / Pro / Enterprise）
+        sensitivity: public
+      - name: industry
+        type: TEXT
+        description: 所属行业（FinTech / DevTools / Retail / Health）
+        sensitivity: public
+      - name: region
+        type: TEXT
+        description: 所在大区（APAC / NA / EMEA）
+        sensitivity: public
+      - name: created_date
+        type: TEXT
+        description: 开户日期 YYYY-MM-DD
+        sensitivity: public
+
+  - name: saas_subscriptions
+    label: 订阅合约表
+    grain: 每行代表一条订阅合约
+    description: 客户订阅状态、月度经常性收入（MRR）与席位数
+    key: [subscription_id]
+    date_column: started_date
+    columns:
+      - name: subscription_id
+        type: TEXT
+        description: 订阅唯一标识
+        sensitivity: public
+      - name: tenant_id
+        type: TEXT
+        description: 所属租户标识（行级权限隔离列）
+        sensitivity: public
+      - name: account_id
+        type: TEXT
+        description: 关联客户 ID
+        sensitivity: public
+      - name: plan_tier
+        type: TEXT
+        description: 套餐档位（Starter / Pro / Enterprise）
+        sensitivity: public
+      - name: status
+        type: TEXT
+        description: 订阅状态（active / trialing / canceled）
+        sensitivity: public
+      - name: mrr_usd
+        type: REAL
+        description: 月度经常性收入（美元）
+        sensitivity: public
+      - name: seats
+        type: INTEGER
+        description: 购买席位数
+        sensitivity: public
+      - name: started_date
+        type: TEXT
+        description: 订阅开始日期 YYYY-MM-DD
+        sensitivity: public
+      - name: canceled_date
+        type: TEXT
+        description: 取消日期 YYYY-MM-DD（未取消为空）
+        sensitivity: public
+
+  - name: saas_invoices
+    label: 账单表
+    grain: 每行代表一张月度账单
+    description: 订阅账单金额、支付状态与账期
+    key: [invoice_id]
+    date_column: billing_month
+    columns:
+      - name: invoice_id
+        type: TEXT
+        description: 账单唯一标识
+        sensitivity: public
+      - name: tenant_id
+        type: TEXT
+        description: 所属租户标识（行级权限隔离列）
+        sensitivity: public
+      - name: account_id
+        type: TEXT
+        description: 关联客户 ID
+        sensitivity: public
+      - name: subscription_id
+        type: TEXT
+        description: 关联订阅 ID
+        sensitivity: public
+      - name: billing_month
+        type: TEXT
+        description: 账期 YYYY-MM
+        sensitivity: public
+      - name: amount_usd
+        type: REAL
+        description: 账单金额（美元）
+        sensitivity: public
+      - name: status
+        type: TEXT
+        description: 支付状态（paid / overdue / void）
+        sensitivity: public
+      - name: paid_date
+        type: TEXT
+        description: 实际收款日期 YYYY-MM-DD
+        sensitivity: public
+
+  - name: saas_usage_events
+    label: 产品用量汇总表
+    grain: 每行代表某客户某功能某日的用量统计
+    description: API 调用量与活跃用户数
+    key: [event_id]
+    date_column: event_date
+    columns:
+      - name: event_id
+        type: TEXT
+        description: 用量记录 ID
+        sensitivity: public
+      - name: tenant_id
+        type: TEXT
+        description: 所属租户标识（行级权限隔离列）
+        sensitivity: public
+      - name: account_id
+        type: TEXT
+        description: 关联客户 ID
+        sensitivity: public
+      - name: feature_name
+        type: TEXT
+        description: 功能模块（sql_copilot / dashboards / api_export）
+        sensitivity: public
+      - name: event_date
+        type: TEXT
+        description: 统计日期 YYYY-MM-DD
+        sensitivity: public
+      - name: api_calls
+        type: INTEGER
+        description: API 调用次数
+        sensitivity: public
+      - name: active_users
+        type: INTEGER
+        description: 活跃用户数
+        sensitivity: public
+
+relationships:
+  - from: saas_subscriptions.account_id
+    to: saas_accounts.account_id
+    type: many-to-one
+  - from: saas_invoices.subscription_id
+    to: saas_subscriptions.subscription_id
+    type: many-to-one
+  - from: saas_invoices.account_id
+    to: saas_accounts.account_id
+    type: many-to-one
+  - from: saas_usage_events.account_id
+    to: saas_accounts.account_id
+    type: many-to-one
+
+metrics:
+  - name: MRR
+    grain: 按活跃订阅汇总
+    definition: SUM(mrr_usd) WHERE status = 'active'
+  - name: ARR
+    grain: 按活跃订阅年化
+    definition: SUM(mrr_usd) * 12 WHERE status = 'active'
+  - name: 实收账单额
+    grain: 按已支付账单汇总
+    definition: SUM(amount_usd) WHERE status = 'paid'
+  - name: 逾期账单额
+    grain: 按逾期账单汇总
+    definition: SUM(amount_usd) WHERE status = 'overdue'
+  - name: 订阅流失率
+    grain: 取消订阅数 / 总非试用订阅数
+    definition: SUM(CASE WHEN status = 'canceled' THEN 1 ELSE 0 END) * 1.0 / COUNT(*)
+  - name: API 调用总量
+    grain: 按用量记录汇总
+    definition: SUM(api_calls)

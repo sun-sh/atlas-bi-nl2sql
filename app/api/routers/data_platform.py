@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from app.api.schemas import MetricCreateRequest, QualityRuleCreateRequest, SourceCreateRequest
 from app.nl2sql.data_assets import data_assets_overview
+from app.nl2sql.domains import list_domains
 from app.nl2sql.data_platform import (
     DEFAULT_WORKSPACE,
     DataPlatformError,
@@ -34,6 +35,10 @@ def build_data_platform_router(require_admin: Callable[..., None]) -> APIRouter:
     @router.get("/api/data-assets")
     def data_assets() -> dict:
         return data_assets_overview()
+
+    @router.get("/api/domains")
+    def semantic_domains() -> dict:
+        return {"domains": list_domains()}
 
     @router.get("/api/data-platform")
     def data_platform(

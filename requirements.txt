@@ -6,6 +6,7 @@ httpx>=0.28,<1
 langgraph>=1.0,<2
 sqlglot>=26,<30
 PyYAML>=6,<7
+cryptography>=43,<47
 openai>=1.60
 # Optional external query adapters: install the matching driver only when
 # activating a PostgreSQL or MySQL source. They are intentionally optional so

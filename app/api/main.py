@@ -29,6 +29,7 @@ from app.nl2sql.result_insight import (
     stream_result_narrative,
     validate_narrative,
 )
+from app.nl2sql.rls import RLSError, TenantContext, extract_tenant_context
 from app.nl2sql.runtime_metrics import observe, snapshot as metrics_snapshot
 from app.nl2sql.seed import generate_database
 from app.nl2sql.session_store import (
@@ -249,8 +250,12 @@ def query(payload: QueryRequest, request: Request) -> dict:
     started = time.perf_counter()
     error = False
     try:
+        try:
+            tenant = extract_tenant_context(request.headers)
+        except RLSError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         question, session_id, context, query_target = _prepare_query(payload)
-        result = run_query(question, context=context, query_target=query_target)
+        result = run_query(question, context=context, query_target=query_target, tenant=tenant)
         payload_result = result.as_dict()
         payload_result["session_id"] = session_id
         updated = _persist_turn(session_id, question, result)
@@ -313,6 +318,7 @@ def _stream_turn(
     trace_id: str,
     query_target: QueryTarget,
     request_id: str | None = None,
+    tenant: TenantContext | None = None,
 ) -> Iterator[str]:
     yield _sse(
         "start",
@@ -330,6 +336,7 @@ def _stream_turn(
         narrate=False,
         trace_id=trace_id,
         query_target=query_target,
+        tenant=tenant,
     )
     for event in events:
         state_data = event.get("state") or {}
@@ -434,6 +441,10 @@ def query_stream(payload: QueryRequest, request: Request) -> StreamingResponse:
     started = time.perf_counter()
     error = False
     try:
+        try:
+            tenant = extract_tenant_context(request.headers)
+        except RLSError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         question, session_id, context, query_target = _prepare_query(payload)
     except HTTPException:
         error = True
@@ -458,6 +469,7 @@ def query_stream(payload: QueryRequest, request: Request) -> StreamingResponse:
                 trace_id,
                 query_target,
                 request_id=request_id,
+                tenant=tenant,
             )
         except Exception as exc:
             error = True

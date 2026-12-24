@@ -12,6 +12,7 @@ import sqlglot
 from sqlglot import exp
 
 from app.nl2sql.harness import HarnessPolicyError, is_cancelled, validate_policy
+from app.nl2sql.rls import TenantContext, enforce_tenant_rls
 from app.nl2sql.schema_catalog import allowed_tables
 from app.nl2sql.settings import get_settings
 
@@ -313,7 +314,13 @@ def adapter_for(target: QueryTarget) -> QueryAdapter:
     raise QueryAdapterError(f"unsupported query target: {target.kind}")
 
 
-def validate_sql(sql: str, *, dialect: str = "sqlite") -> str:
+def validate_sql(
+    sql: str,
+    *,
+    dialect: str = "sqlite",
+    allowed_tables_override: set[str] | None = None,
+    sensitive_columns_override: set[str] | None = None,
+) -> str:
     text = sql.strip().rstrip(";").strip()
     if not text:
         raise SQLValidationError("SQL 为空")
@@ -338,7 +345,12 @@ def validate_sql(sql: str, *, dialect: str = "sqlite") -> str:
     tables = {t.name.lower() for t in table_nodes}
     if not tables:
         raise SQLValidationError("只允许查询授权表")
-    allowed = allowed_tables() | cte_names
+    base_allowed = (
+        {t.lower() for t in allowed_tables_override}
+        if allowed_tables_override is not None
+        else allowed_tables()
+    )
+    allowed = base_allowed | cte_names
     unknown = tables - allowed
     if unknown:
         raise SQLValidationError(f"查询了未授权表：{', '.join(sorted(unknown))}")
@@ -380,8 +392,13 @@ def validate_sql(sql: str, *, dialect: str = "sqlite") -> str:
             if isinstance(left, exp.Column) and isinstance(right, exp.Column):
                 join_key_columns.add(id(left))
                 join_key_columns.add(id(right))
+    sensitive_cols = (
+        {c.lower() for c in sensitive_columns_override}
+        if sensitive_columns_override is not None
+        else SENSITIVE_COLUMNS
+    )
     for col in statement.find_all(exp.Column):
-        if col.name.lower() in SENSITIVE_COLUMNS and id(col) not in join_key_columns:
+        if col.name.lower() in sensitive_cols and id(col) not in join_key_columns:
             raise SQLValidationError(f"敏感字段不可直接查询：{col.name}")
     try:
         validate_policy(text, parsed=statement, dialect=dialect)
@@ -397,11 +414,27 @@ def execute_sql(
     db_path: str | Path | None = None,
     *,
     target: QueryTarget | None = None,
+    tenant: TenantContext | None = None,
+    allowed_tables_override: set[str] | None = None,
+    sensitive_columns_override: set[str] | None = None,
+    table_columns_override: dict[str, set[str]] | None = None,
 ) -> dict[str, Any]:
     settings = get_settings()
     row_limit = limit or settings.max_rows
     resolved = target or QueryTarget("sqlite", "sqlite", Path(db_path) if db_path else settings.db_path)
-    safe_sql = validate_sql(sql, dialect=resolved.dialect)
+    safe_sql = validate_sql(
+        sql,
+        dialect=resolved.dialect,
+        allowed_tables_override=allowed_tables_override,
+        sensitive_columns_override=sensitive_columns_override,
+    )
+    if tenant is not None:
+        safe_sql = enforce_tenant_rls(
+            safe_sql,
+            tenant,
+            dialect=resolved.dialect,
+            table_columns=table_columns_override,
+        )
     result = adapter_for(resolved).execute(
         safe_sql,
         limit=row_limit,
@@ -414,6 +447,7 @@ def execute_sql(
         "policy_version": "nl2sql-harness-v1",
         "query_timeout_seconds": settings.query_timeout_seconds,
         "adapter": resolved.as_dict(),
+        **({"tenant_id": tenant.tenant_id} if tenant is not None else {}),
     }
 
 

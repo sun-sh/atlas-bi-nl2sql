@@ -139,7 +139,7 @@ flowchart LR
 
 | 套件 | 当前结果 | 说明 |
 | --- | ---: | --- |
-| pytest | **325 passed** (+PG16 & MySQL8) | `test` 任务 325 passed（320 非浏览器 + 5 Playwright E2E，含 SSE 粘帧、独立 `DBAPIAdapter` 边界与故障注入）；非超管 PostgreSQL 16 与非 root MySQL 8.0 在独立 CI 任务验证只读与真实超时 |
+| pytest | **341 passed** (+PG16 & MySQL8) | `test` 任务 341 passed（336 非浏览器 + 5 Playwright E2E，含 SSE 粘帧、独立 `DBAPIAdapter` 边界、DSN 加密落盘、第二业务域 SaaS 泛化、AST 租户 RLS 与故障注入）；非超管 PostgreSQL 16 与非 root MySQL 8.0 在独立 CI 任务验证只读与真实超时 |
 | 严格模型回归（历史 v3-100） | 答案 **100/100**；计划 **94/100** | 19 个题型族；自愈 2/2；v3-103 当前仅重跑规则链路 |
 | 独立 holdout | 答案 **30/30**；计划 **28/30** | 不参与调参的 30 条固定用例；自愈 3/3 |
 | 冻结口语 | 答案 **11/13**；计划 **9/13** | 10 条可回答、3 条应澄清；小样本快照 |
@@ -181,8 +181,12 @@ app/
     schemas.py           请求/响应 Pydantic 模型
     routers/             按域拆分的 APIRouter（data_platform / evaluation / models）
   evaluation/           评测 CLI 与压测
+  domains/               多业务域语义定义（含第二业务域 saas_semantic.yaml）
   nl2sql/
     semantic.py          读取 semantic.yaml，渲染 Schema、SQL 与指标
+    domains.py           多业务域语义注册、跨 Schema 校验与 SaaS 种子数据
+    rls.py               租户身份传播（X-Tenant-Id）与 sqlglot AST 级行级权限（RLS）
+    secrets.py           外部 DSN Fernet（AES+HMAC）加密落盘与旧明文自动迁移
     workflow.py          LangGraph 查询状态机
     retrieval.py         本地 IDF；可选 BGE/Qdrant/Elasticsearch
     retrieval_benchmark.py 40 表 synthetic Schema 与关系闭包消融
@@ -204,12 +208,12 @@ tests/                   自动化测试与浏览器端到端测试
 
 ## 设计边界
 
-- 当前使用固定种子的电商数据和固定业务口径；更换业务需要同步修改语义文件、种子数据和评测基准。
+- 默认演示域使用固定种子的电商五表数据，同时通过 `app/domains/saas_semantic.yaml` 与 `app/nl2sql/domains.py`（`GET /api/domains`）提供第二套 **B2B SaaS 订阅与用量分析**业务域验证跨 Schema 泛化；离线规则/自然语言生成套件仍以电商域为默认评测基线。
 - 可答性判定先用规则快筛；模型启用时由受 `semantic.yaml` 枚举约束的结构化 Planner 做语义规划，非法输出才回退规则。它仍不能替代完整权限系统、审计策略和人工复核。
-- 数据中台是单工作区、本地管理员模型；没有 SSO、多租户隔离、用户级授权或行级安全。
+- 查询执行层已支持基于 `X-Tenant-Id` 请求头与 `sqlglot` AST 重写的**租户行级权限（RLS）隔离**（覆盖顶层 `SELECT`、CTE、子查询与 `LEFT JOIN`，防止 `OR 1=1` 绕过）；数据中台控制面本身仍为单工作区本地管理员模型，不含 SSO 或外部 RBAC。
 - 数据中台的指标目录当前用于治理、负责人和版本元数据展示；新增目录指标不会自动进入 `semantic.yaml`、Planner 或 SQL 生成器。运行时可执行指标仍需在语义层和对应评测契约中显式发布。
-- PostgreSQL/MySQL 是可选 DB-API 查询适配器，适配器自身独立校验单条只读 `SELECT` 并强制会话级 `READ ONLY` 与语句超时；CI 已使用真实 **PostgreSQL 16（`NOSUPERUSER` 读写角色 + `pg_sleep` 超时）** 和 **MySQL 8.0（非 root 读写账号 + `SLEEP` 超时）** 验证。目前仍缺少连接池、租户行级权限与跨线程主动取消。
-- 外部数据服务当前仅支持 SQLite 快照；DSN 以明文保存在本地元数据中，公开接口会脱敏但不提供加密。
+- PostgreSQL/MySQL 是可选 DB-API 查询适配器，适配器自身独立校验单条只读 `SELECT` 并强制会话级 `READ ONLY` 与语句超时；CI 已使用真实 **PostgreSQL 16（`NOSUPERUSER` 读写角色 + `pg_sleep` 超时）** 和 **MySQL 8.0（非 root 读写账号 + `SLEEP` 超时）** 验证。目前仍缺少连接池与跨线程主动取消。
+- 外部数据源 DSN 通过 `app/nl2sql/secrets.py` 使用 **Fernet（AES + HMAC）认证加密**保存为 `enc:v1:...` 密文（主密钥来自 `ATLAS_DSN_MASTER_KEY` 或 `0o600` 本地密钥文件，启动时自动迁移旧明文），公开接口与错误日志均脱敏；外部数据服务当前仍仅支持 SQLite 快照。
 - `/api/metrics` 是进程内指标，不含网关、连接池或模型供应商侧的全局观测。
 - 评测中台使用 SQLite 任务队列和单执行槽，不是分布式评测平台。
 - 默认 SQL 生成只使用确定性必需表；检索是证据和可选补充。5 表演示域 Top-3 即完全召回，未测得稳定生成增益；40 表 synthetic benchmark 显示外键闭包与接近相同 token 上限的纯 Top-K 召回相同，因此仅作为可复现实验保留。

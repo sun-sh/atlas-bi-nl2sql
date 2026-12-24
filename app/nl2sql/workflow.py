@@ -25,6 +25,7 @@ from app.nl2sql.result_insight import (
     validate_narrative,
 )
 from app.nl2sql.retrieval import HybridSchemaRetriever
+from app.nl2sql.rls import TenantContext
 from app.nl2sql.settings import get_settings
 from app.nl2sql.sql_engine import QueryCancelled, QueryTarget, execute_sql, explain_error, validate_sql
 
@@ -51,6 +52,7 @@ class GraphState(TypedDict, total=False):
     decision: dict[str, Any]
     db_path: str
     query_target: QueryTarget
+    tenant: TenantContext | None
     final: QueryResult
 
 
@@ -305,6 +307,7 @@ def execute_node(state: GraphState) -> GraphState:
             cancel_trace_id=state.get("trace_id"),
             db_path=state.get("db_path"),
             target=target,
+            tenant=state.get("tenant"),
         )
         safe_sql = result["sql"]
         if result["rows"] and all(
@@ -546,6 +549,7 @@ def _initial_state(
     trace_id: str | None = None,
     db_path: str | Path | None = None,
     query_target: QueryTarget | None = None,
+    tenant: TenantContext | None = None,
 ) -> GraphState:
     trace_id = trace_id or uuid.uuid4().hex[:12]
     return {
@@ -564,6 +568,7 @@ def _initial_state(
         "force_rule": force_rule,
         "db_path": str(db_path) if db_path else "",
         "query_target": query_target,
+        "tenant": tenant,
     }
 
 
@@ -577,6 +582,7 @@ def query_stream_events(
     trace_id: str | None = None,
     db_path: str | Path | None = None,
     query_target: QueryTarget | None = None,
+    tenant: TenantContext | None = None,
 ) -> Iterator[dict[str, Any]]:
     """Yield graph stage updates followed by the finalized QueryResult."""
     global _GRAPH
@@ -591,6 +597,7 @@ def query_stream_events(
         trace_id=trace_id,
         db_path=db_path,
         query_target=query_target,
+        tenant=tenant,
     )
     state: GraphState = {}
     try:
@@ -634,6 +641,7 @@ def run_query(
     trace_id: str | None = None,
     db_path: str | Path | None = None,
     query_target: QueryTarget | None = None,
+    tenant: TenantContext | None = None,
 ) -> QueryResult:
     global _GRAPH
     if _GRAPH is None:
@@ -647,6 +655,7 @@ def run_query(
         trace_id=trace_id,
         db_path=db_path,
         query_target=query_target,
+        tenant=tenant,
     )
     state = _GRAPH.invoke(initial)
     return state["final"]

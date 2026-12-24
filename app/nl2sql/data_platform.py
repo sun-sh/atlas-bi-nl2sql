@@ -13,6 +13,7 @@ from typing import Any
 
 from app.nl2sql.data_assets import TABLE_PROFILES
 from app.nl2sql.schema_catalog import SCHEMA
+from app.nl2sql.secrets import decrypt_dsn, encrypt_dsn, is_encrypted_dsn
 from app.nl2sql.semantic import METRICS
 from app.nl2sql.settings import get_settings
 from app.nl2sql.sql_engine import QueryTarget
@@ -236,6 +237,16 @@ def init_data_platform() -> None:
             conn.execute(
                 "ALTER TABLE data_sources ADD COLUMN dsn TEXT NOT NULL DEFAULT ''"
             )
+        legacy_rows = conn.execute(
+            "SELECT id, dsn FROM data_sources WHERE dsn != ''"
+        ).fetchall()
+        for legacy in legacy_rows:
+            raw_dsn = str(legacy["dsn"] or "")
+            if raw_dsn and not is_encrypted_dsn(raw_dsn):
+                conn.execute(
+                    "UPDATE data_sources SET dsn = ? WHERE id = ?",
+                    (encrypt_dsn(raw_dsn), legacy["id"]),
+                )
         now = _iso()
         conn.execute(
             "INSERT OR IGNORE INTO platform_workspaces(id, name, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
@@ -529,6 +540,7 @@ def _source_row(row: sqlite3.Row) -> dict[str, Any]:
         "error": row["error"],
         "active_for_query": bool(row["active_for_query"]),
         "dsn_configured": bool(row["dsn"]),
+        "dsn_encrypted": is_encrypted_dsn(row["dsn"]),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
@@ -562,7 +574,7 @@ def register_data_source(
         now = _now()
         conn.execute(
             "INSERT INTO data_sources(id, workspace_id, name, kind, location, sync_mode, sensitivity, schedule_minutes, status, next_sync_at, dsn, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (source_id, workspace_id, name.strip()[:80] or "未命名数据源", kind, location.strip(), sync_mode, sensitivity, schedule_minutes, "registered", _iso(now + timedelta(minutes=schedule_minutes)) if schedule_minutes else None, dsn.strip(), _iso(now), _iso(now)),
+            (source_id, workspace_id, name.strip()[:80] or "未命名数据源", kind, location.strip(), sync_mode, sensitivity, schedule_minutes, "registered", _iso(now + timedelta(minutes=schedule_minutes)) if schedule_minutes else None, encrypt_dsn(dsn.strip()), _iso(now), _iso(now)),
         )
     audit(
         workspace_id,
@@ -594,7 +606,7 @@ def list_data_sources(workspace_id: str = DEFAULT_WORKSPACE) -> list[dict[str, A
         source = _source_row(row)
         if source["status"] == "ready":
             full_source = dict(source)
-            full_source["_dsn"] = str(row["dsn"] or "")
+            full_source["_dsn"] = decrypt_dsn(row["dsn"])
             source["query_compatibility"] = _query_compatibility_for_source(full_source)
         sources.append(source)
     return sources
@@ -820,7 +832,7 @@ def _source_with_secret(source_id: str) -> dict[str, Any]:
     if row is None:
         raise DataSourceNotFound("数据源不存在")
     value = _source_row(row)
-    value["_dsn"] = str(row["dsn"] or "")
+    value["_dsn"] = decrypt_dsn(row["dsn"])
     return value
 
 
@@ -845,7 +857,7 @@ def active_query_database(workspace_id: str = DEFAULT_WORKSPACE) -> dict[str, An
             "fallback": True,
         }
     source = _source_row(row)
-    source["_dsn"] = str(row["dsn"] or "")
+    source["_dsn"] = decrypt_dsn(row["dsn"])
     target = query_target_for_source(source)
     return {
         "source_id": source["id"],
